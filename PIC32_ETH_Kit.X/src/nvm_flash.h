@@ -37,9 +37,19 @@
 #define NVM_WORD_SIZE      4UL
 
 /* OTA flag-page metadata layout (little-endian words at page start) */
+#ifdef UNIT_TEST_HOST
+/* Host builds: the flag page lives in the RAM flash model inside
+   nvm_flash.c (see NVM_TestHostPtr). */
+uint8_t *NVM_TestHostPtr(uint32_t virtAddr);
+void     NVM_TestHostReset(void);
+#define NVM_FLAG_MAGIC     (*(volatile uint32_t *)NVM_TestHostPtr(NVM_FLAG_PAGE + 0x00UL))
+#define NVM_FLAG_SIZE      (*(volatile uint32_t *)NVM_TestHostPtr(NVM_FLAG_PAGE + 0x04UL))
+#define NVM_FLAG_CRC       (*(volatile uint32_t *)NVM_TestHostPtr(NVM_FLAG_PAGE + 0x08UL))
+#else
 #define NVM_FLAG_MAGIC     (*(volatile uint32_t *)(NVM_FLAG_PAGE + 0x00UL))
 #define NVM_FLAG_SIZE      (*(volatile uint32_t *)(NVM_FLAG_PAGE + 0x04UL))
 #define NVM_FLAG_CRC       (*(volatile uint32_t *)(NVM_FLAG_PAGE + 0x08UL))
+#endif
 #define NVM_OTA_MAGIC      0x4F544131UL   /* "OTA1" */
 
 /* Streamed-write context: one per firmware upload. */

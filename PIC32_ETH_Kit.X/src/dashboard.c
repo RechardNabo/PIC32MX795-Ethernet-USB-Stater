@@ -966,7 +966,13 @@ static void Dashboard_FwFinalize(void)
 
     if (ok && (g_fwReceived > 0U) && (g_fwReceived <= NVM_STG_LENGTH))
     {
+#ifdef UNIT_TEST_HOST
+        /* Host builds cannot dereference the flash-mapped staging region;
+           read the staged bytes back through the RAM flash model. */
+        crc = NVM_Crc32(NVM_TestHostPtr(NVM_STG_BASE), g_fwReceived);
+#else
         crc = NVM_Crc32((const uint8_t *)NVM_STG_BASE, g_fwReceived);
+#endif
         ok = NVM_FlagWrite(g_fwReceived, crc);
     }
 
@@ -1053,6 +1059,15 @@ static void Dashboard_FwPump(TCP_SOCKET s)
             Dashboard_FwFinalize();
             return;
         }
+    }
+
+    /* The whole body can already be complete when it arrived inside the
+       initial request read (route-time fast path) — the while loop above
+       never runs on an empty RX queue, so check once more here or the
+       session would stall in DASH_FW_BODY forever. */
+    if ((g_fwState == DASH_FW_BODY) && (g_fwReceived >= g_fwSize))
+    {
+        Dashboard_FwFinalize();
     }
 }
 
@@ -1315,13 +1330,15 @@ static bool Dashboard_SendConsoleEscaped(TCP_SOCKET s)
         /* Control characters we don't bother escaping to \uXXXX — drop
            CR (LF alone is enough for the <pre> to show a line break) and
            anything else below 0x20 (rare: null bytes, stray control
-           codes from a misbehaving terminal input). */
+           codes from a misbehaving terminal input). NOTE: '\n' must be
+           handled BEFORE this drop — it is itself < 0x20 and would
+           otherwise be silently discarded instead of escaped to "\n". */
         if (c == '\r')
         {
             g_consoleRawPos++;
             continue;
         }
-        if ((unsigned char)c < 0x20)
+        if ((c != '\n') && ((unsigned char)c < 0x20))
         {
             g_consoleRawPos++;
             continue;

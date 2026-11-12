@@ -20,6 +20,81 @@
 #include "nvm_flash.h"
 #include <xc.h>
 
+#ifdef UNIT_TEST_HOST
+#include <string.h>
+#endif
+
+/* Shared constants (both build flavours) */
+#define NVMOP_WORD_PROG   0x0001UL
+#define NVMOP_PAGE_ERASE  0x0004UL
+#define VIRT2PHYS(a)      ((a) & 0x1FFFFFFFUL)
+
+#ifdef UNIT_TEST_HOST
+/* ======================================================================
+   Host-test build: no PIC32 NVM controller exists, so the flash map is
+   modelled as a flat RAM array covering the staging region and the flag
+   page (NVM_STG_BASE .. NVM_STG_BASE + HOST_FLASH_SIZE). Page erase fills
+   with 0xFF; word program ANDs the data in (flash cells only clear bits),
+   and only succeeds on an erased page - mirroring the real controller.
+   ====================================================================== */
+#define HOST_FLASH_SIZE   (NVM_STG_LENGTH + NVM_PAGE_SIZE)   /* + flag page */
+#define HOST_PAGES        (HOST_FLASH_SIZE / NVM_PAGE_SIZE)
+
+static uint8_t  hostFlash[HOST_FLASH_SIZE];
+static uint8_t  hostPageState[HOST_PAGES];   /* 0 = never written, 1 = erased */
+
+uint8_t *NVM_TestHostPtr(uint32_t virtAddr)
+{
+    uint32_t off = virtAddr - NVM_STG_BASE;
+    return (off < HOST_FLASH_SIZE) ? (hostFlash + off) : NULL;
+}
+
+void NVM_TestHostReset(void)
+{
+    memset(hostFlash, 0xFF, sizeof(hostFlash));
+    memset(hostPageState, 0, sizeof(hostPageState));
+}
+
+static bool NvmOp(uint32_t op, uint32_t physAddr, uint32_t data)
+{
+    /* physAddr is VIRT2PHYS(virt); recover the virtual address. */
+    uint32_t virt = physAddr | 0x80000000UL;
+    uint32_t off  = virt - NVM_STG_BASE;
+
+    if (off >= HOST_FLASH_SIZE)
+    {
+        return false;
+    }
+    {
+        uint32_t pageIdx = off / NVM_PAGE_SIZE;
+        uint8_t *page    = hostFlash + (off & ~(NVM_PAGE_SIZE - 1U));
+
+        if (op == NVMOP_PAGE_ERASE)
+        {
+            memset(page, 0xFF, NVM_PAGE_SIZE);
+            hostPageState[pageIdx] = 1U;
+            return true;
+        }
+        if (op == NVMOP_WORD_PROG)
+        {
+            const uint8_t *d = (const uint8_t *)&data;
+            uint8_t *p = hostFlash + off;
+            if (hostPageState[pageIdx] != 1U)
+            {
+                return false;   /* real controller requires an erased page */
+            }
+            for (uint32_t i = 0U; i < NVM_WORD_SIZE; i++)
+            {
+                p[i] &= d[i];
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+#else /* !UNIT_TEST_HOST */
+
 /* --------------------------------------------------------------------------
    Controller registers (prefixed: the device header already defines the
    bare NVMCON/NVMKEY/NVMADDR/NVMDATA names as SFR macros/variables).
@@ -34,29 +109,6 @@
 #define NVM_WR        0x8000UL
 #define NVM_WREN      0x4000UL
 #define NVM_ERRMASK   0x6000UL
-#define NVMOP_WORD_PROG   0x0001UL
-#define NVMOP_PAGE_ERASE  0x0004UL
-
-#define VIRT2PHYS(a)  ((a) & 0x1FFFFFFFUL)
-
-/* --------------------------------------------------------------------------
-   CRC32 (reflected, poly 0xEDB88320) - identical to the bootloader's
-   implementation so both sides agree on the staged-image checksum.
-   -------------------------------------------------------------------------- */
-uint32_t NVM_Crc32(const uint8_t *data, uint32_t len)
-{
-    uint32_t c = 0xFFFFFFFFUL;
-
-    while (len-- > 0U)
-    {
-        c ^= (uint32_t)*data++;
-        for (uint32_t k = 0U; k < 8U; k++)
-        {
-            c = (c >> 1U) ^ (((c & 1UL) != 0UL) ? 0xEDB88320UL : 0UL);
-        }
-    }
-    return ~c;
-}
 
 /* --------------------------------------------------------------------------
    Raw NVM operation: sets up NVMCON, runs the unlock sequence, starts the
@@ -86,6 +138,27 @@ static bool NvmOp(uint32_t op, uint32_t physAddr, uint32_t data)
 
     _CP0_SET_STATUS(cp0Status);
     return ok;
+}
+
+#endif /* UNIT_TEST_HOST */
+
+/* --------------------------------------------------------------------------
+   CRC32 (reflected, poly 0xEDB88320) - identical to the bootloader's
+   implementation so both sides agree on the staged-image checksum.
+   -------------------------------------------------------------------------- */
+uint32_t NVM_Crc32(const uint8_t *data, uint32_t len)
+{
+    uint32_t c = 0xFFFFFFFFUL;
+
+    while (len-- > 0U)
+    {
+        c ^= (uint32_t)*data++;
+        for (uint32_t k = 0U; k < 8U; k++)
+        {
+            c = (c >> 1U) ^ (((c & 1UL) != 0UL) ? 0xEDB88320UL : 0UL);
+        }
+    }
+    return ~c;
 }
 
 bool NVM_PageErase(uint32_t virtAddr)
