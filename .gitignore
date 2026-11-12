@@ -25,3 +25,6 @@ TCP_IP_Files/
 **/src_backup_*/
 **/*.bak
 MPLABXLog.xml
+
+# Python cache
+__pycache__/
