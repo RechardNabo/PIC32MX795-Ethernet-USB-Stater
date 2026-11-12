@@ -59,4 +59,9 @@ int USBStorage_LastFileError(void);
    2=readdir) and returns a JSON fragment in jsonOut. 0 ok, -1 not mounted. */
 int USBStorage_DebugProbe(int stage, char *jsonOut, size_t jsonSize);
 
+#ifdef UNIT_TEST_HOST
+/* Host-test builds only: reset module state between unit tests. */
+void USBStorage_TestReset(void);
+#endif
+
 #endif

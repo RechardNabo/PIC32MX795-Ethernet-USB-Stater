@@ -28,3 +28,6 @@ MPLABXLog.xml
 
 # Python cache
 __pycache__/
+
+# Build logs
+build_log.txt

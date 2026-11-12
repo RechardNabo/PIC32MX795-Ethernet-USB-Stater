@@ -1,0 +1,47 @@
+# Ceedling project configuration (Ceedling >= 1.0)
+# Requires Ruby + `gem install ceedling`.
+#
+# Canonical runner per tests/doc/TEST_SETUP.md:
+#   ceedling test:all
+# (A Ruby-free fallback exists: make -f tests/Makefile test)
+#
+# Only the three testable modules are compiled — the rest of src/ is the
+# Harmony/PIC32 generated tree, which cannot build on a host. They are
+# listed explicitly in :files::source rather than scanned from :paths.
+
+:project:
+  :build_root: build/test
+  :test_file_prefix: test_
+
+:paths:
+  :test:
+    - tests/unit
+  :source: []          # explicit files only — see :files::source
+  :include:
+    - tests/unit/support   # stub Harmony/PIC32 headers — MUST precede src
+    - src                  # project headers (usb_storage.h, main.h, ...)
+    - tests/support        # test_harmony_mocks.h
+  :support:
+    - tests/support        # test_harmony_mocks.c (compiled into every exe)
+
+:flags:
+  :test:
+    :compile:
+      '*':
+        - -std=c11
+        - -DUNIT_TEST_HOST
+        - -Wall
+        - -Wextra
+        - -Wno-unknown-pragmas
+        - -Wno-pragmas
+        - -O1
+
+:files:
+  :source:
+    - src/usb_storage.c
+    - src/dashboard.c
+    - src/nvm_flash.c
+  :test:
+    - tests/unit/test_nvm_flash.c
+    - tests/unit/test_usb_storage.c
+    - tests/unit/test_dashboard.c

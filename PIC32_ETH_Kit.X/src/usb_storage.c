@@ -611,3 +611,18 @@ int USBStorage_DebugProbe(int stage, char *jsonOut, size_t jsonSize)
     (void)snprintf(jsonOut, jsonSize, "{\"stage\":%d,\"err\":\"bad stage\"}", stage);
     return -1;
 }
+
+#ifdef UNIT_TEST_HOST
+/* Host-test builds only: reset the module's static state between tests.
+   Never compiled into firmware. */
+void USBStorage_TestReset(void)
+{
+    g_storageStatus     = USB_STORAGE_STATUS_STARTING;
+    g_lastMountAttemptMs = 0U;
+    g_busEnabled        = false;
+    g_scsiReady         = false;
+    g_mounted           = false;
+    g_lastDirError      = 0;
+    g_lastFileError     = 0;
+}
+#endif /* UNIT_TEST_HOST */
