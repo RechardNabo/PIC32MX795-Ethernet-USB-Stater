@@ -18,7 +18,7 @@
 /* Firmware version reported by the web dashboard's /api/status ("fw" field)
    and shown in the dashboard header. Bump on every OTA release so the
    dashboard can confirm a swap actually took effect. */
-#define FW_VERSION  "1.3.8-usbhost"
+#define FW_VERSION  "1.4.0-can"
 
 /* Boot/main-loop progress marker for remote diagnostics. Written before each
  * main-loop section; readable with the debugger (or via /api/status) to locate

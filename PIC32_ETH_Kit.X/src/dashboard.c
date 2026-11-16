@@ -49,9 +49,38 @@
 #include "main.h"
 #include "nvm_flash.h"
 #include "usb_storage.h"
+#include "can.h"
+#include "modbus.h"
+#include "ntp.h"
+#include "settings.h"
+#include "webhook.h"
 #include "system/fs/sys_fs.h"
 #include <stdio.h>
 #include <string.h>
+
+/* --------------------------------------------------------------------------
+   Host-agnostic bindings for peripherals whose Harmony headers would pull
+   in the whole tcpip tree. The declarations below are ABI-identical to
+   tcpip/dns.h and peripheral/rcon/plib_rcon.h; the host-test mocks in
+   tests/support/test_harmony_mocks.c provide the implementations.
+   -------------------------------------------------------------------------- */
+
+/* DNS client + reset-cause bindings.
+   On firmware these come from definitions.h -> tcpip.h -> dns.h and
+   peripheral/rcon/plib_rcon.h; the host-test stub definitions.h provides
+   ABI-identical declarations (see tests/unit/support/definitions.h). */
+extern uint32_t RCON_ResetCauseGet(void);
+
+/* RCON cause bits (p32mx795f512l.h _RCON_*_MASK values). */
+#define RST_POR   0x00000001u
+#define RST_BOR   0x00000002u
+#define RST_IDLE  0x00000004u
+#define RST_SLEEP 0x00000008u
+#define RST_WDTO  0x00000010u
+#define RST_SWR   0x00000040u
+#define RST_EXTR  0x00000080u
+#define RST_VREGS 0x00000100u
+#define RST_CMR   0x00000200u
 
 /* --------------------------------------------------------------------------
    Static content (flash/.rodata — no RAM cost)
@@ -60,391 +89,17 @@
 /* The whole single-page app: HTML + CSS + JS. Nothing in here changes at
    runtime, so it's sent byte-for-byte from flash; only /api/status
    carries live data. */
-static const char DASH_SHELL[] =
+/* The SPA shell is served gzip-compressed: dashboard.html is the editable
+   source, tools/embed_dash.py regenerates dash_shell_gz.h. Saves ~20 KB of
+   flash vs storing the markup uncompressed. */
+#include "dash_shell_gz.h"
+
+static const char DASH_HDR_SHELL[] =
     "HTTP/1.0 200 OK\r\n"
     "Content-Type: text/html\r\n"
+    "Content-Encoding: gzip\r\n"
     "Connection: close\r\n"
-    "\r\n"
-    "<!DOCTYPE html><html><head><title>PIC32 Dashboard</title>"
-    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-    "<link rel=\"icon\" href=\"data:,\">"
-    "<style>"
-    ":root{"
-    "--bg:#0a0e17;--panel:#111827;--panel2:#0d1420;--border:#1f2a3d;"
-    "--text:#e8eef8;--muted:#8b98ad;--dim:#5b6779;"
-    "--cyan:#38bdf8;--violet:#8b5cf6;--green:#22c55e;--red:#ef4444;--amber:#f59e0b;"
-    "}"
-    "*{box-sizing:border-box;margin:0;padding:0}"
-    "html{color-scheme:dark}"
-    "body{"
-    "background:"
-    "radial-gradient(1000px 500px at 85% -10%,rgba(56,189,248,.10),transparent 60%),"
-    "radial-gradient(800px 450px at -10% 105%,rgba(139,92,246,.10),transparent 60%),"
-    "var(--bg);"
-    "color:var(--text);"
-    "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;"
-    "font-size:14px;min-height:100vh;"
-    "}"
-    ".app{display:flex;min-height:100vh}"
-    "/* ---------- sidebar ---------- */"
-    "nav{width:216px;flex:none;background:rgba(13,20,32,.85);backdrop-filter:blur(8px);"
-    "border-right:1px solid var(--border);padding:20px 12px;display:flex;flex-direction:column;gap:2px;"
-    "position:sticky;top:0;height:100vh}"
-    ".brand{display:flex;align-items:center;gap:10px;padding:4px 8px 18px;border-bottom:1px solid var(--border);margin-bottom:14px}"
-    ".brand .logo{width:34px;height:34px;border-radius:9px;flex:none;"
-    "background:linear-gradient(135deg,var(--cyan),var(--violet));"
-    "display:flex;align-items:center;justify-content:center;color:#04121e;font-weight:800;font-size:15px}"
-    ".brand b{font-size:13px;letter-spacing:.02em;display:block}"
-    ".brand span{font-size:10.5px;color:var(--muted)}"
-    "nav button.tab{display:flex;align-items:center;gap:10px;background:none;border:none;color:var(--muted);"
-    "text-align:left;padding:9px 12px;font-size:13px;cursor:pointer;border-radius:8px;font-weight:500;"
-    "transition:background .15s,color .15s}"
-    "nav button.tab svg{width:16px;height:16px;flex:none;opacity:.8}"
-    "nav button.tab:hover{color:var(--text);background:rgba(56,189,248,.06)}"
-    "nav button.tab.active{color:var(--cyan);background:rgba(56,189,248,.10)}"
-    ".conn{margin-top:auto;padding:10px 12px;border-top:1px solid var(--border);"
-    "font-size:11px;color:var(--muted);display:flex;align-items:center;gap:8px}"
-    ".dot{width:8px;height:8px;border-radius:50%;background:var(--green);flex:none;"
-    "box-shadow:0 0 0 0 rgba(34,197,94,.5);animation:pulse 2s infinite}"
-    ".dot.off{background:var(--red);animation:none;box-shadow:none}"
-    "@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(34,197,94,.45)}70%{box-shadow:0 0 0 7px rgba(34,197,94,0)}100%{box-shadow:0 0 0 0 rgba(34,197,94,0)}}"
-    "/* ---------- main ---------- */"
-    "main{flex:1;padding:26px 28px 40px;min-width:0;max-width:1180px}"
-    "header.top{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:22px}"
-    "h1{font-size:21px;font-weight:700;letter-spacing:-.01em}"
-    ".sub{color:var(--muted);font-size:12.5px;margin-top:3px}"
-    ".page{display:none;animation:fade .25s ease}"
-    ".page.active{display:block}"
-    "@keyframes fade{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}"
-    "/* ---------- cards ---------- */"
-    ".grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(158px,1fr));gap:12px;margin-bottom:16px}"
-    ".card{background:linear-gradient(180deg,rgba(255,255,255,.025),transparent 40%),var(--panel);"
-    "border:1px solid var(--border);border-radius:13px;padding:14px 16px;"
-    "transition:border-color .2s,transform .2s}"
-    ".card:hover{border-color:#2b3a52}"
-    ".card .lbl{display:flex;align-items:center;gap:7px;font-size:10.5px;color:var(--muted);"
-    "text-transform:uppercase;letter-spacing:.07em;font-weight:600;margin-bottom:8px}"
-    ".card .val{font-size:19px;font-weight:700;font-variant-numeric:tabular-nums;word-break:break-word}"
-    ".card .val small{font-size:12px;color:var(--muted);font-weight:500}"
-    ".card.wide{grid-column:1/-1}"
-    ".ok{color:var(--green)}.bad{color:var(--red)}.acc{color:var(--cyan)}"
-    ".bar{height:5px;border-radius:3px;background:#1c2536;margin-top:10px;overflow:hidden}"
-    ".bar i{display:block;height:100%;border-radius:3px;width:0;"
-    "background:linear-gradient(90deg,var(--cyan),var(--violet));transition:width .5s ease}"
-    ".bar i.warn{background:linear-gradient(90deg,var(--amber),var(--red))}"
-    "/* ---------- panels & controls ---------- */"
-    ".panel{background:linear-gradient(180deg,rgba(255,255,255,.025),transparent 40%),var(--panel);"
-    "border:1px solid var(--border);border-radius:13px;padding:18px;margin-bottom:16px}"
-    ".panel h2{font-size:14px;font-weight:600;margin-bottom:4px}"
-    ".panel .hint{font-size:12px;color:var(--muted);margin-bottom:14px}"
-    ".row{display:flex;align-items:center;gap:14px;flex-wrap:wrap}"
-    ".chip{display:inline-flex;align-items:center;gap:6px;background:var(--panel2);border:1px solid var(--border);"
-    "border-radius:7px;padding:5px 11px;font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}"
-    ".btn{background:rgba(56,189,248,.12);color:var(--cyan);border:1px solid rgba(56,189,248,.3);"
-    "padding:8px 14px;border-radius:8px;font-weight:600;font-size:12.5px;cursor:pointer;transition:all .15s}"
-    ".btn:hover{background:rgba(56,189,248,.22)}"
-    ".btn.danger{background:rgba(239,68,68,.10);color:var(--red);border-color:rgba(239,68,68,.3)}"
-    ".btn.danger:hover{background:rgba(239,68,68,.2)}"
-    "/* toggle switch */"
-    ".sw{position:relative;width:44px;height:24px;flex:none;cursor:pointer}"
-    ".sw input{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;"
-    "clip:rect(0,0,0,0);white-space:nowrap;border:0}"
-    ".sw input:focus-visible+i{outline:2px solid var(--cyan);outline-offset:3px}"
-    ".sw i{position:absolute;inset:0;background:#26314a;border-radius:20px;transition:background .2s}"
-    ".sw i:after{content:'';position:absolute;width:18px;height:18px;border-radius:50%;background:#8b98ad;"
-    "top:3px;left:3px;transition:all .2s}"
-    ".sw input:checked+i{background:var(--cyan)}"
-    ".sw input:checked+i:after{transform:translateX(20px);background:#04121e}"
-    "/* switch indicators */"
-    ".inds{display:flex;gap:10px}"
-    ".ind{flex:1;min-width:76px;background:var(--panel2);border:1px solid var(--border);border-radius:10px;"
-    "padding:12px;text-align:center}"
-    ".ind .led{width:10px;height:10px;border-radius:50%;background:#26314a;margin:0 auto 8px;transition:all .2s}"
-    ".ind.on .led{background:var(--amber);box-shadow:0 0 8px rgba(245,158,11,.7)}"
-    ".ind b{font-size:11px;color:var(--muted);display:block;text-transform:uppercase;letter-spacing:.06em}"
-    ".ind span{font-size:13px;font-weight:700}"
-    ".ind.on span{color:var(--amber)}"
-    "/* sparkline */"
-    "canvas.spark{width:100%;height:110px;display:block}"
-    ".legend{display:flex;gap:16px;font-size:11.5px;color:var(--muted);margin-top:8px}"
-    ".legend i{width:9px;height:9px;border-radius:2px;display:inline-block;margin-right:5px}"
-    "/* ---------- console ---------- */"
-    ".term{background:#05080d;border:1px solid var(--border);border-radius:12px;overflow:hidden}"
-    ".term .tbar{display:flex;align-items:center;gap:7px;padding:10px 14px;background:var(--panel2);border-bottom:1px solid var(--border)}"
-    ".tbar i{width:11px;height:11px;border-radius:50%}"
-    ".tbar i:nth-child(1){background:#ff5f57}.tbar i:nth-child(2){background:#febc2e}.tbar i:nth-child(3){background:#28c840}"
-    ".tbar span{margin-left:8px;font-size:11.5px;color:var(--muted);font-family:Consolas,Menlo,monospace}"
-    "pre#consoleBox{background:#05080d;color:#4ade80;padding:16px;height:360px;overflow-y:auto;"
-    "font-family:Consolas,Menlo,'Courier New',monospace;font-size:12.5px;line-height:1.55;"
-    "white-space:pre-wrap;word-break:break-all;margin:0}"
-    "pre#consoleBox::-webkit-scrollbar{width:9px}"
-    "pre#consoleBox::-webkit-scrollbar-thumb{background:#26314a;border-radius:5px}"
-    "/* ---------- usb host ---------- */"
-    ".filelist{display:flex;flex-direction:column;gap:4px;margin-top:10px;max-height:300px;overflow-y:auto}"
-    ".frow{display:flex;align-items:center;gap:10px;padding:8px 12px;background:var(--panel2);"
-    "border:1px solid var(--border);border-radius:9px;cursor:pointer;font-size:13px}"
-    ".frow:hover{border-color:var(--cyan)}"
-    ".frow .fname{font-family:Consolas,Menlo,monospace;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}"
-    ".frow .fsize{color:var(--muted);font-size:11.5px;white-space:nowrap}"
-    ".frow .fic{color:var(--cyan);flex:none}"
-    "pre#u-preview{background:#05080d;color:#4ade80;padding:16px;height:220px;overflow-y:auto;"
-    "font-family:Consolas,Menlo,'Courier New',monospace;font-size:12.5px;line-height:1.55;"
-    "white-space:pre-wrap;word-break:break-all;margin:0;border-radius:12px;border:1px solid var(--border)}"
-    "/* ---------- config ---------- */"
-    ".cfg{width:100%;border-collapse:collapse;font-size:13px}"
-    ".cfg td{padding:9px 4px;border-bottom:1px solid var(--border);vertical-align:top}"
-    ".cfg td:first-child{color:var(--muted);width:190px;font-weight:500}"
-    ".cfg td code{background:var(--panel2);border:1px solid var(--border);padding:1px 6px;border-radius:5px;"
-    "font-family:Consolas,Menlo,monospace;font-size:12px;color:var(--cyan)}"
-    "pre#storageOut{background:#05080d;border:1px solid var(--border);border-radius:10px;color:#9be7ff;"
-    "padding:12px;min-height:42px;max-height:180px;overflow:auto;margin-top:12px;"
-    "font-family:Consolas,Menlo,monospace;font-size:12px;line-height:1.5;white-space:pre-wrap;word-break:break-all}"
-    "h3.sec{font-size:14px;font-weight:600;margin:22px 0 10px}"
-    "footer{margin-top:34px;color:var(--dim);font-size:11px;text-align:center}"
-    "@media(max-width:760px){"
-    ".app{flex-direction:column}"
-    "nav{width:100%;height:auto;position:static;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2px;padding:10px}"
-    ".brand{grid-column:1/-1;width:auto;border-bottom:none;margin-bottom:6px;padding-bottom:6px}"
-    "nav button.tab{justify-content:center;gap:6px;padding:8px 4px;white-space:nowrap;font-size:11.5px}"
-    ".conn{display:none}"
-    "main{padding:18px 16px}"
-    "}"
-    "@media(max-width:380px){nav button.tab svg{display:none}}"
-    "</style></head><body>"
-    "<div class=\"app\">"
-    "<nav>"
-    "<div class=\"brand\"><div class=\"logo\">&#9889;</div><div><b>PIC32 ESK II</b><span>Ethernet Starter Kit</span></div></div>"
-    "<button class=\"tab active\" data-tab=\"overview\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><rect x=\"3\" y=\"3\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"3\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"3\" y=\"14\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"14\" width=\"7\" height=\"7\" rx=\"1.5\"/></svg>Overview</button>"
-    "<button class=\"tab\" data-tab=\"mcu\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><rect x=\"6\" y=\"6\" width=\"12\" height=\"12\" rx=\"2\"/><path d=\"M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4\"/></svg>Resources</button>"
-    "<button class=\"tab\" data-tab=\"usb\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><rect x=\"8\" y=\"2\" width=\"8\" height=\"5\" rx=\"1\"/><path d=\"M10 7v9M14 7v9M12 16v6\"/><circle cx=\"10\" cy=\"18\" r=\"1\" fill=\"currentColor\" stroke=\"none\"/><circle cx=\"14\" cy=\"18\" r=\"1\" fill=\"currentColor\" stroke=\"none\"/></svg>USB Host</button>"
-    "<button class=\"tab\" data-tab=\"console\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><rect x=\"3\" y=\"4\" width=\"18\" height=\"16\" rx=\"2\"/><path d=\"M7 9l3 3-3 3M12 15h5\"/></svg>Console</button>"
-    "<button class=\"tab\" data-tab=\"config\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><path d=\"M4 6h16M4 12h16M4 18h16\"/><circle cx=\"9\" cy=\"6\" r=\"2\" fill=\"currentColor\" stroke=\"none\"/><circle cx=\"15\" cy=\"12\" r=\"2\" fill=\"currentColor\" stroke=\"none\"/><circle cx=\"7\" cy=\"18\" r=\"2\" fill=\"currentColor\" stroke=\"none\"/></svg>Config</button>"
-    "<div class=\"conn\"><i class=\"dot\" id=\"connDot\"></i><span id=\"connTxt\" role=\"status\" aria-live=\"polite\">connecting&#8230;</span></div>"
-    "</nav>"
-    "<main>"
-    "<section id=\"overview\" class=\"page active\">"
-    "<header class=\"top\"><div><h1>Board Overview</h1><p class=\"sub\">Live status &#183; refreshes every 1.5 s</p></div><span class=\"chip\" id=\"v-fw\">fw &#8212;</span></header>"
-    "<div class=\"grid\">"
-    "<div class=\"card\"><div class=\"lbl\">Link</div><div class=\"val\" id=\"v-link\">&mdash;</div></div>"
-    "<div class=\"card\"><div class=\"lbl\">IP Address</div><div class=\"val acc\" id=\"v-ip\">&mdash;</div></div>"
-    "<div class=\"card\"><div class=\"lbl\">Uptime</div><div class=\"val\" id=\"v-up\">&mdash;</div></div>"
-    "<div class=\"card\"><div class=\"lbl\">RX / TX Frames</div><div class=\"val\" id=\"v-frames\">&mdash;</div></div>"
-    "</div>"
-    "<div class=\"panel\">"
-    "<h2>LED Control</h2>"
-    "<p class=\"hint\">LED1&#8211;3 &middot; 3 display modes &middot; 4 speed steps</p>"
-    "<div class=\"row\">"
-    "<label class=\"sw\"><input type=\"checkbox\" id=\"ledToggle\" aria-label=\"Toggle all LEDs\" onchange=\"ledSwitch(this.checked)\"><i></i></label>"
-    "<span class=\"chip\" id=\"ledStateChip\">LEDs &mdash;</span>"
-    "<button class=\"btn\" onclick=\"cmd('mode')\">Mode: <span id=\"v-mode\">&mdash;</span></button>"
-    "<button class=\"btn\" onclick=\"cmd('speed')\">Speed: <span id=\"v-speed\">&mdash;</span></button>"
-    "</div>"
-    "</div>"
-    "<div class=\"panel\">"
-    "<h2>Switches</h2>"
-    "<p class=\"hint\">Hold SW1 for 5 s to reboot the board</p>"
-    "<div class=\"inds\">"
-    "<div class=\"ind\" id=\"ind1\"><i class=\"led\"></i><b>SW1</b><span>&mdash;</span></div>"
-    "<div class=\"ind\" id=\"ind2\"><i class=\"led\"></i><b>SW2</b><span>&mdash;</span></div>"
-    "<div class=\"ind\" id=\"ind3\"><i class=\"led\"></i><b>SW3</b><span>&mdash;</span></div>"
-    "</div>"
-    "</div>"
-    "<div class=\"panel\">"
-    "<h2>Activity</h2>"
-    "<p class=\"hint\">Main-loop rate and estimated CPU load (last ~60 s)</p>"
-    "<canvas class=\"spark\" id=\"spark\" role=\"img\" aria-label=\"Loop rate and CPU load history\"></canvas>"
-    "<div class=\"legend\"><span><i style=\"background:var(--cyan)\"></i>Loop rate (iter/s)</span><span><i style=\"background:var(--violet)\"></i>CPU load (%)</span></div>"
-    "</div>"
-    "<div class=\"panel\">"
-    "<h2>System</h2>"
-    "<div class=\"row\"><span class=\"chip\" id=\"v-usb\">USB storage &#8212;</span></div>"
-    "<div class=\"row\">"
-    "<button class=\"btn danger\" onclick=\"doReset()\">Reboot Board</button>"
-    "<span class=\"hint\" style=\"margin:0\">Graceful ~500 ms delayed reset via <code>/api/reset</code></span>"
-    "</div>"
-    "</div>"
-    "<div class=\"panel\">"
-    "<h2>Firmware Update (OTA)</h2>"
-    "<p class=\"hint\">Upload the application .bin (flat, bootloader-offset image). The board stages it, verifies CRC32, swaps via the bootloader and reboots &#8212; allow ~15 s.</p>"
-    "<div class=\"row\">"
-    "<input type=\"file\" id=\"otaFile\" accept=\".bin\" style=\"color:var(--muted);font-size:12px\">"
-    "<button class=\"btn\" onclick=\"otaUpload()\">Upload & Flash</button>"
-    "<span class=\"chip\" id=\"otaStatus\">idle</span>"
-    "</div>"
-    "</div>"
-    "</section>"
-    "<section id=\"mcu\" class=\"page\">"
-    "<header class=\"top\"><div><h1>MCU Resources</h1><p class=\"sub\">RAM/flash/stack are build-exact; CPU load is a self-calibrated estimate (no RTOS idle task)</p></div></header>"
-    "<div class=\"grid\">"
-    "<div class=\"card\"><div class=\"lbl\">RAM Used</div><div class=\"val\" id=\"r-ram\">&mdash;</div><div class=\"bar\"><i id=\"r-rambar\"></i></div></div>"
-    "<div class=\"card\"><div class=\"lbl\">Flash Used</div><div class=\"val\" id=\"r-flash\">&mdash;</div><div class=\"bar\"><i id=\"r-flashbar\"></i></div></div>"
-    "<div class=\"card\"><div class=\"lbl\">Stack Used &#8776;</div><div class=\"val\" id=\"r-stack\">&mdash;</div></div>"
-    "<div class=\"card\"><div class=\"lbl\">Heap Reserved</div><div class=\"val\" id=\"r-heap\">&mdash;</div></div>"
-    "<div class=\"card\"><div class=\"lbl\">Loop Rate</div><div class=\"val\" id=\"r-loop\">&mdash;</div></div>"
-    "<div class=\"card\"><div class=\"lbl\">CPU Load est.</div><div class=\"val\" id=\"r-cpu\">&mdash;</div><div class=\"bar\"><i id=\"r-cpubar\"></i></div></div>"
-    "</div>"
-    "<div class=\"panel\">"
-    "<h2>Load History</h2>"
-    "<canvas class=\"spark\" id=\"spark2\" role=\"img\" aria-label=\"Loop rate and CPU load history\"></canvas>"
-    "<div class=\"legend\"><span><i style=\"background:var(--cyan)\"></i>Loop rate (iter/s)</span><span><i style=\"background:var(--violet)\"></i>CPU load (%)</span></div>"
-    "</div>"
-    "</section>"
-    "<section id=\"usb\" class=\"page\">"
-    "<header class=\"top\"><div><h1>USB Host Storage</h1><p class=\"sub\">Mass-storage class host &#183; read-only FAT access &#183; Type-A port</p></div><span class=\"chip\" id=\"u-state\">&#8212;</span></header>"
-    "<div class=\"grid\">"
-    "<div class=\"card\"><div class=\"lbl\">Drive Status</div><div class=\"val\" id=\"u-status\">&mdash;</div></div>"
-    "<div class=\"card\"><div class=\"lbl\">Capacity</div><div class=\"val acc\" id=\"u-cap\">&mdash;</div></div>"
-    "<div class=\"card\"><div class=\"lbl\">Filesystem</div><div class=\"val\" id=\"u-fs\">FAT12/16/32</div></div>"
-    "<div class=\"card\"><div class=\"lbl\">Mount Point</div><div class=\"val\" id=\"u-path\">/mnt/usb</div></div>"
-    "</div>"
-    "<div class=\"panel\">"
-    "<h2>Files</h2>"
-    "<p class=\"hint\">Root directory of the attached drive &#183; click a file to preview its first 128 bytes</p>"
-    "<div class=\"row\"><button class=\"btn\" onclick=\"usbLoad()\">Refresh</button><span class=\"chip\" id=\"u-count\">&mdash;</span></div>"
-    "<div id=\"u-list\" class=\"filelist\"></div>"
-    "</div>"
-    "<div class=\"panel\">"
-    "<h2>File Preview</h2>"
-    "<pre id=\"u-preview\" class=\"term-box\">&#8212;</pre>"
-    "</div>"
-    "</section>"
-    "<section id=\"console\" class=\"page\">"
-    "<header class=\"top\"><div><h1>USB CDC Console</h1><p class=\"sub\">Live tail of USB-serial output, independent of an attached terminal</p></div></header>"
-    "<div class=\"term\">"
-    "<div class=\"tbar\"><i></i><i></i><i></i><span>usb-cdc &middot; /dev/ttyACM &#183; last 512 B</span></div>"
-    "<pre id=\"consoleBox\"></pre>"
-    "</div>"
-    "</section>"
-    "<section id=\"config\" class=\"page\">"
-    "<header class=\"top\"><div><h1>Build Configuration</h1><p class=\"sub\">Compile-time features &#8212; fixed for this firmware image</p></div></header>"
-    "<div class=\"panel\"><table class=\"cfg\">"
-    "<tr><td>MCU</td><td>PIC32MX795F512L @ 80 MHz (FPLLIDIV=2, FPLLMUL=20, FPLLODIV=1)</td></tr>"
-    "<tr><td>Ethernet MAC</td><td>PIC32 internal ETHMAC, RMII (FMIIEN=0)</td></tr>"
-    "<tr><td>Ethernet PHY</td><td>DP83848, Auto-MDIX enabled</td></tr>"
-    "<tr><td>TCP/IP modules</td><td>IPv4, ICMP, ARP, TCP, UDP, DNS Client/Server, Announce, Berkeley API</td></tr>"
-    "<tr><td>DHCP Client</td><td>Disabled (static IP)</td></tr>"
-    "<tr><td>USB</td><td>Full-Speed Host, USB Mass Storage Class</td></tr>"
-    "<tr><td>Timers</td><td>TMR2 = SYS_TIME (1 ms base), TMR3 = LED tick (polled, no IRQ)</td></tr>"
-    "<tr><td>Filesystem</td><td>Read-only FatFs v0.15 volume at <code>/mnt/usb</code> (FAT12/16/32)</td></tr>"
-    "<tr><td>Crypto</td><td>wolfCrypt WCCB initialized</td></tr>"
-    "<tr><td>RTOS</td><td>FreeRTOS linked, scheduler NOT started &#8212; bare-metal cooperative main loop</td></tr>"
-    "<tr><td>Switches</td><td>SW1/SW2/SW3 (RD6/RD7/RD13), software-debounced. Hold SW1 5 s to reset</td></tr>"
-    "<tr><td>LEDs</td><td>LED1&#8211;3, 3 display modes, 4 speed steps</td></tr>"
-    "</table></div>"
-    "<h3 class=\"sec\">REST API</h3>"
-    "<div class=\"panel\"><table class=\"cfg\">"
-    "<tr><td><code>GET /api/status</code></td><td>Full status, including USB storage state and system log tail</td></tr>"
-    "<tr><td><code>GET /api/leds</code></td><td>LED state: <code>{mode, speed, allOn}</code></td></tr>"
-    "<tr><td><code>GET /api/switches</code></td><td>Switch state: <code>{sw1, sw2, sw3, resetHoldMs, resetThresholdMs}</code></td></tr>"
-    "<tr><td><code>GET /api/resources</code></td><td><code>{ramUsed, ramTotal, ramPct, heapReserved, flashUsed, flashTotal, flashPct, stackUsed, loopRate, cpuLoad}</code></td></tr>"
-    "<tr><td><code>GET /api/network</code></td><td><code>{link, ip, uptime, rx, tx}</code></td></tr>"
-    "<tr><td><code>GET /api/usbstatus</code></td><td>USB drive state, mount flag and capacity in KiB</td></tr>"
-    "<tr><td><code>GET /api/usbfiles?path=...</code></td><td>Bounded directory listing (8.3 names, max 16 entries)</td></tr>"
-    "<tr><td><code>GET /api/usbfile?path=...</code></td><td>Read up to 128 B from a USB-root file as hex</td></tr>"
-    "<tr><td><code>GET /api/usbdebug?stage=N</code></td><td>FatFs probe: 0=geometry, 1=opendir, 2=readdir</td></tr>"
-    "<tr><td><code>GET /api/reset</code></td><td>Delayed board reset (~500 ms). Returns <code>{reset:true}</code></td></tr>"
-    "<tr><td><code>GET /cmd?cmd=&#8230;</code></td><td><code>toggle</code> / <code>mode</code> / <code>speed</code> LED actions (204)</td></tr>"
-    "</table></div>"
-    "<footer>PIC32MX795F512L &middot; Harmony v3 TCP/IP &middot; bare-metal cooperative loop</footer>"
-    "</section>"
-    "</main>"
-    "</div>"
-    "<script>"
-    "var N=40,histRate=[],histLoad=[];"
-    "function $(id){return document.getElementById(id);}"
-    "function fmtUp(s){var d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60),x=s%60;"
-    "return (d?d+'d ':0)+(h?h+'h ':0)+(m?m+'m ':0)+x+'s';}"
-    "function fmtB(b){return b>=1048576?(b/1048576).toFixed(1)+' MB':b>=1024?(b/1024).toFixed(1)+' KB':b+' B';}"
-    "function setTxt(id,t){var e=$(id);if(e.textContent!==t)e.textContent=t;}"
-    "function escH(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;');}"
-    "var _uf=[];"
-    "function showTab(n){document.querySelectorAll('.page').forEach(function(p){p.classList.remove('active');});"
-    "document.querySelectorAll('.tab').forEach(function(t){t.classList.remove('active');});"
-    "$(n).classList.add('active');document.querySelector('[data-tab=\"'+n+'\"]').classList.add('active');}"
-    "document.querySelectorAll('.tab').forEach(function(t){t.addEventListener('click',function(){showTab(t.dataset.tab);if(t.dataset.tab==='usb')usbLoad();});});"
-    "var usbDir='';"
-    "async function usbLoad(sub){usbDir=sub||'';"
-    "try{var s=await fetch('/api/usbstatus').then(function(r){return r.json();});"
-    "setTxt('u-state',s.status||'?');"
-    "var st=$('u-state');st.className='chip '+(s.mounted?'ok':'warn');"
-    "setTxt('u-status',s.mounted?'Mounted':'no drive');"
-    "setTxt('u-cap',s.capacityKB?fmtB(s.capacityKB*1024):'-');"
-    "if(!s.mounted){$('u-list').innerHTML='<div class=\"hint\">No mounted drive - attach a FAT-formatted USB stick to the Type-A port.</div>';$('u-count').textContent='-';return;}"
-    "var f=await fetch('/api/usbfiles'+(usbDir?('?path='+encodeURIComponent(usbDir)):'')).then(function(r){return r.json();});"
-    "if(!f.ok){$('u-list').innerHTML='<div class=\"hint\">Listing failed ('+(f.status||'error')+')</div>';return;}"
-    "setTxt('u-count',f.count+' items'+(usbDir?' in /'+usbDir:' in root'));"
-    "var h='';if(usbDir)h+='<div class=\"frow\" onclick=\"usbLoad(\\'\\')\"><span class=\"fic\">&#8592;</span><span class=\"fname\">.. (up)</span></div>';"
-    "_uf=f.files||[];"
-    "_uf.forEach(function(e,i){"
-    "h+='<div class=\"frow\" onclick=\"usbPick('+i+')\">'"
-    "+'<span class=\"fic\">'+(e.d?'&#128449;':'&#128196;')+'</span>'"
-    "+'<span class=\"fname\">'+escH(e.n)+'</span><span class=\"fsize\">'+(e.d?'dir':fmtB(e.s))+'</span></div>';});"
-    "$('u-list').innerHTML=h||'<div class=\"hint\">Empty directory.</div>';"
-    "}catch(e){setTxt('u-state','error');}}"
-    "async function usbPick(i){var e=_uf[i];if(!e)return;"
-    "if(e.d){usbLoad(usbDir?usbDir+'/'+e.n:e.n);return;}"
-    "usbOpen(e.n,e.s||0);}"
-    "async function usbOpen(name,size,isDir){"
-    "var p=usbDir?usbDir+'/'+name:name;"
-    "$('u-preview').textContent='reading '+p+'...';"
-    "try{var r=await fetch('/api/usbfile?path='+encodeURIComponent(p)).then(function(x){return x.json();});"
-    "if(!r.ok){$('u-preview').textContent='read failed: '+(r.status||'error');return;}"
-    "var bytes=[];for(var i=0;i<r.hex.length;i+=2)bytes.push(parseInt(r.hex.substr(i,2),16));"
-    "var txt='',prn=true;for(var j=0;j<bytes.length;j++){if(bytes[j]<9||bytes[j]>126)prn=false;}"
-    "if(prn){for(var k=0;k<bytes.length;k++)txt+=String.fromCharCode(bytes[k]);}"
-    "else{var lines=[];for(var o=0;o<bytes.length;o+=16){var hx='',as='';"
-    "for(var m=0;m<16;m++){if(o+m<bytes.length){var b=bytes[o+m];hx+=(b<16?'0':'')+b.toString(16)+' ';as+=(b>=32&&b<=126)?String.fromCharCode(b):'.';}}"
-    "lines.push(('000'+o.toString(16)).slice(-4)+'  '+hx+' '+as);}"
-    "txt=lines.join('\\n');}"
-    "$('u-preview').textContent=txt+'\\n['+r.bytes+' bytes read]';"
-    "}catch(e){$('u-preview').textContent='read error';}}"
-    "function cmd(c){fetch('/cmd?cmd='+c).then(poll).catch(poll);}"
-    "function ledSwitch(on){var t=$('ledToggle');t.checked=!on;cmd('toggle');}"
-    "function doReset(){if(confirm('Reboot the board now?')){fetch('/api/reset').catch(function(){});}}"
-    "async function otaUpload(){var f=$('otaFile').files[0];if(!f){setTxt('otaStatus','choose a .bin first');return;}"
-    "setTxt('otaStatus','uploading '+f.size+' B...');"
-    "try{var r=await fetch('/api/firmware/'+f.size,{method:'POST',body:f});var j=await r.json();"
-    "if(j.staged){setTxt('otaStatus','staged crc '+j.crc+' - swapping...');setTimeout(function(){location.reload();},12000);}"
-    "else{setTxt('otaStatus','failed: '+(j.err||'unknown'));}}catch(e){setTxt('otaStatus','upload error');}}"
-    "function push(arr,v){arr.push(v);if(arr.length>N)arr.shift();}"
-    "function drawSpark(cv,series){var dpr=window.devicePixelRatio||1,w=cv.clientWidth,h=cv.clientHeight;"
-    "if(!w)return;cv.width=w*dpr;cv.height=h*dpr;var x=cv.getContext('2d');x.scale(dpr,dpr);"
-    "x.strokeStyle='#1f2a3d';x.lineWidth=1;x.beginPath();"
-    "for(var g=1;g<4;g++){x.moveTo(0,h*g/4+.5);x.lineTo(w,h*g/4+.5);}x.stroke();"
-    "series.forEach(function(s){var d=s.d,mx=1,i;for(i=0;i<d.length;i++)if(d[i]>mx)mx=d[i];"
-    "x.strokeStyle=s.c;x.lineWidth=2;x.lineJoin='round';x.beginPath();"
-    "for(i=0;i<d.length;i++){var px=i/(N-1)*w,py=h-4-(d[i]/mx)*(h-10);i?x.lineTo(px,py):x.moveTo(px,py);}"
-    "x.stroke();});}"
-    "function redraw(){drawSpark($('spark'),[{d:histRate,c:'#38bdf8'},{d:histLoad,c:'#8b5cf6'}]);"
-    "drawSpark($('spark2'),[{d:histRate,c:'#38bdf8'},{d:histLoad,c:'#8b5cf6'}]);}"
-    "window.addEventListener('resize',redraw);"
-    "function poll(){fetch('/api/status').then(function(r){return r.json();}).then(function(d){"
-    "$('connDot').classList.remove('off');setTxt('connTxt','live - polling');"
-    " setTxt('v-fw','fw '+(d.fw||'?'));"
-    "setTxt('v-usb','USB storage '+(d.usbStorage||'starting'));"
-    "setTxt('v-link',d.link?'ONLINE':'OFFLINE');$('v-link').className='val '+(d.link?'ok':'bad');"
-    "setTxt('v-ip',d.ip);setTxt('v-up',fmtUp(d.uptime));"
-    "setTxt('v-frames',d.rx.toLocaleString()+' / '+d.tx.toLocaleString());"
-    "var lt=$('ledToggle');if(document.activeElement!==lt)lt.checked=!!d.allLeds;"
-    "setTxt('ledStateChip','LEDs '+(d.allLeds?'ON':'OFF'));"
-    "setTxt('v-mode',d.ledMode);setTxt('v-speed',d.speed+' ms');"
-    "['1','2','3'].forEach(function(i){var p=d['sw'+i],e=$('ind'+i);"
-    "e.classList.toggle('on',!!p);e.querySelector('span').textContent=p?'PRESSED':'-';});"
-    "setTxt('r-ram',d.ramPct+'%');$('r-ram').innerHTML=d.ramPct+'% <small>'+fmtB(d.ramUsed)+' / '+fmtB(d.ramTotal)+'</small>';"
-    "$('r-rambar').style.width=d.ramPct+'%';$('r-rambar').className=d.ramPct>85?'warn':'';"
-    "$('r-flash').innerHTML=d.flashPct+'% <small>'+fmtB(d.flashUsed)+' / '+fmtB(d.flashTotal)+'</small>';"
-    "$('r-flashbar').style.width=d.flashPct+'%';"
-    "setTxt('r-stack',fmtB(d.stackUsed));setTxt('r-heap',fmtB(d.heapReserved));"
-    "$('r-loop').innerHTML=d.loopRate.toLocaleString()+' <small>iter/s</small>';"
-    "$('r-cpu').innerHTML=d.cpuLoad+'%';$('r-cpubar').style.width=d.cpuLoad+'%';"
-    "$('r-cpubar').className=d.cpuLoad>85?'warn':'';"
-    "push(histRate,d.loopRate);push(histLoad,d.cpuLoad);redraw();"
-    "var box=$('consoleBox'),atBottom=Math.abs(box.scrollHeight-box.scrollTop-box.clientHeight)<12;"
-    "box.textContent=d.console;if(atBottom)box.scrollTop=box.scrollHeight;"
-    "}).catch(function(){$('connDot').classList.add('off');setTxt('connTxt','connection lost');});}"
-    "poll();setInterval(poll,1500);"
-    "</script>"
-    "</body></html>";
+    "\r\n";
 
 /* Static JSON response header (content-type differs from the shell's). */
 static const char DASH_JSON_HEAD[] =
@@ -464,6 +119,16 @@ static const char DASH_CMD_ACK[] =
     "Connection: close\r\n"
     "\r\n";
 
+/* 401 for gated API routes when SETTINGS auth is enabled. Pass
+   ?key=DASH_AUTH_KEY on the request to get through. */
+#define DASH_AUTH_KEY "pic32"
+static const char DASH_AUTH_RESP[] =
+    "HTTP/1.0 401 Unauthorized\r\n"
+    "Content-Type: application/json\r\n"
+    "Connection: close\r\n"
+    "\r\n"
+    "{\"ok\":false,\"err\":\"auth\"}";
+
 /* --------------------------------------------------------------------------
    Internal state
    -------------------------------------------------------------------------- */
@@ -472,12 +137,14 @@ static TCP_SOCKET g_dashSocket = INVALID_SOCKET;
 typedef enum
 {
     DASH_SEG_NONE = 0,
-    DASH_SEG_SHELL,        /* GET /            -> DASH_SHELL (flash)        */
+    DASH_SEG_SHELL_HDR,   /* GET /            -> DASH_HDR_SHELL (flash)     */
+    DASH_SEG_SHELL,       /*                     DASH_SHELL_GZ  (flash)     */
     DASH_SEG_JSON_HEAD,    /* GET /api/...     -> DASH_JSON_HEAD (flash)     */
     DASH_SEG_JSON_BODY,    /*                     dynamic fields (RAM)      */
     DASH_SEG_JSON_CONSOLE, /*                     escaped console tail      */
     DASH_SEG_JSON_FOOT,    /*                     DASH_JSON_FOOT (flash)    */
-    DASH_SEG_CMD_ACK       /* GET /cmd?cmd=... -> DASH_CMD_ACK (flash)       */
+    DASH_SEG_CMD_ACK,      /* GET /cmd?cmd=... -> DASH_CMD_ACK (flash)       */
+    DASH_SEG_AUTH          /* gated route, bad/missing key -> 401           */
 } DashSegment;
 
 /* Function pointer for building the dynamic JSON body into g_scratch.
@@ -582,7 +249,7 @@ static size_t Dashboard_BuildJsonBody(void)
         "\"ramUsed\":%lu,\"ramTotal\":%lu,\"ramPct\":%lu,\"heapReserved\":%lu,"
         "\"flashUsed\":%lu,\"flashTotal\":%lu,\"flashPct\":%lu,"
         "\"stackUsed\":%lu,\"loopRate\":%lu,\"cpuLoad\":%lu,"
-        "\"usbStorage\":\"%s\",\"stage\":%lu,"
+        "\"usbStorage\":\"%s\",\"stage\":%lu,\"tcpcon\":%d,"
         "\"console\":\"",
         linkUp ? 1 : 0,
         ipBuf,
@@ -602,7 +269,8 @@ static size_t Dashboard_BuildJsonBody(void)
         (unsigned long)Main_GetLoopRate(),
         (unsigned long)Main_GetCpuLoadPercent(),
         USBStorage_StatusString(),
-        (unsigned long)g_loopStage);
+        (unsigned long)g_loopStage,
+        Console_IsConnected() ? 1 : 0);
     #pragma GCC diagnostic pop
 
     if ((len < 0) || ((size_t)len >= sizeof(g_scratch)))
@@ -722,7 +390,7 @@ static size_t Dashboard_BuildResetJson(void)
 
 static uint8_t g_usbFileBuf[128];
 static char    g_usbFilePath[USB_STORAGE_PATH_MAX + 1U];
-static int     g_usbDebugStage = 0;
+
 static size_t  Dashboard_AppendJsonStr(char *dst, size_t dstSize, size_t pos,
                                        const char *src);
 
@@ -795,46 +463,30 @@ static size_t Dashboard_BuildUsbFileJson(void)
     return pos;
 }
 
-/* GET /api/usbdebug?stage=N — granular FatFs probe for field debugging.
-   stage 0 = geometry, 1 = opendir/closedir, 2 = readdir x4. */
-static size_t Dashboard_BuildUsbDebugJson(void)
-{
-    int probeRc = USBStorage_DebugProbe(g_usbDebugStage,
-                                        g_scratch, sizeof(g_scratch));
-    size_t len;
-
-    if (probeRc == 0)
-    {
-        len = strlen(g_scratch);
-    }
-    else
-    {
-        #pragma GCC diagnostic push
-        #pragma GCC diagnostic ignored "-Wformat-truncation"
-        int w = snprintf(g_scratch, sizeof(g_scratch),
-            "{\"stage\":%d,\"err\":\"not-mounted-or-bad-args\"}",
-            g_usbDebugStage);
-        #pragma GCC diagnostic pop
-        len = (w < 0) ? 0U : ((size_t)w < sizeof(g_scratch) ? (size_t)w
-                                                            : sizeof(g_scratch) - 1U);
-    }
-    return len;
-}
-
 /* GET /api/usbstatus — drive state + capacity for the USB Host tab. */
 static size_t Dashboard_BuildUsbStatusJson(void)
 {
     uint32_t capacityKB = 0U;
+    uint32_t freeKB     = 0U;
+    uint32_t fsTotalKB  = 0U;
     bool     haveCap    = USBStorage_GetCapacityKB(&capacityKB);
+    bool     haveFree   = USBStorage_GetFreeSpaceKB(&freeKB, &fsTotalKB);
+    /* 64-bit math: freeKB*100 overflows uint32 on multi-GB volumes. */
+    unsigned freePct    = (haveFree && (fsTotalKB != 0U))
+                        ? (unsigned)(((uint64_t)freeKB * 100ULL) / fsTotalKB)
+                        : 0U;
 
     #pragma GCC diagnostic push
     #pragma GCC diagnostic ignored "-Wformat-truncation"
     int len = snprintf(g_scratch, sizeof(g_scratch),
         "{\"ok\":true,\"status\":\"%s\",\"mounted\":%s,"
-        "\"capacityKB\":%lu,\"fs\":\"FAT\",\"path\":\"" USB_STORAGE_MOUNT_PATH "\"}",
+        "\"capacityKB\":%lu,\"freeKB\":%lu,\"freePct\":%u,"
+        "\"fs\":\"FAT\",\"path\":\"" USB_STORAGE_MOUNT_PATH "\"}",
         USBStorage_StatusString(),
         USBStorage_IsMounted() ? "true" : "false",
-        haveCap ? (unsigned long)capacityKB : 0UL);
+        haveCap ? (unsigned long)capacityKB : 0UL,
+        haveFree ? (unsigned long)freeKB : 0UL,
+        freePct);
     #pragma GCC diagnostic pop
     if ((len < 0) || ((size_t)len >= sizeof(g_scratch)))
     {
@@ -919,6 +571,832 @@ static size_t Dashboard_BuildUsbFilesJson(void)
 
 /* POST /api/firmware/<size> — final ack after the image is staged and the
    bootloader flag written; the board resets ~500 ms later. */
+/* ---- CAN endpoints ---------------------------------------------------- */
+
+/* GET /api/canstatus — CAN1 state machine + protocol counters */
+static size_t Dashboard_BuildCanStatusJson(void)
+{
+    uint32_t txOk, txFail, rxTotal;
+    uint8_t  txErr, rxErr;
+    CAN_StatsGet(&txOk, &txFail, &rxTotal, &txErr, &rxErr);
+
+    #pragma GCC diagnostic push
+    #pragma GCC diagnostic ignored "-Wformat-truncation"
+    int len = snprintf(g_scratch, sizeof(g_scratch),
+        "{\"state\":\"%s\",\"node\":%u,\"baud\":500000,"
+        "\"txOk\":%lu,\"txFail\":%lu,\"rxTotal\":%lu,"
+        "\"pending\":%u,\"txErr\":%u,\"rxErr\":%u,"
+        "\"pins\":\"RF7/RF8\",\"mode\":\"poll\"}",
+        CAN_StateString(), (unsigned)CAN_NODE_ID,
+        (unsigned long)txOk, (unsigned long)txFail,
+        (unsigned long)rxTotal, (unsigned)CAN_RxCount(),
+        (unsigned)txErr, (unsigned)rxErr);
+    #pragma GCC diagnostic pop
+    if ((len < 0) || ((size_t)len >= sizeof(g_scratch)))
+    {
+        len = (int)sizeof(g_scratch) - 1;
+    }
+    return (size_t)len;
+}
+
+/* GET /api/canrx — drain up to 8 pending RX frames as JSON */
+static size_t Dashboard_BuildCanRxJson(void)
+{
+    size_t pos = 0U;
+    int    count = 0;
+
+    pos += (size_t)snprintf(g_scratch + pos, sizeof(g_scratch) - pos,
+                            "{\"frames\":[");
+    while ((count < 8) && (pos + 96U < sizeof(g_scratch)))
+    {
+        CAN_RxFrame f;
+        if (!CAN_RxRead(&f))
+        {
+            break;
+        }
+        if (count > 0)
+        {
+            g_scratch[pos++] = ',';
+            g_scratch[pos]   = '\0';
+        }
+        pos += (size_t)snprintf(g_scratch + pos, sizeof(g_scratch) - pos,
+            "{\"id\":\"0x%08lX\",\"dlc\":%u,\"ext\":%d,\"ts\":%lu,\"data\":\"",
+            (unsigned long)f.id, (unsigned)f.dlc, f.extended ? 1 : 0,
+            (unsigned long)f.timestamp);
+        for (uint8_t i = 0; i < f.dlc; i++)
+        {
+            pos = Dashboard_AppendHex(g_scratch, sizeof(g_scratch), pos,
+                                      f.data[i]);
+        }
+        pos += (size_t)snprintf(g_scratch + pos, sizeof(g_scratch) - pos, "\"}");
+        count++;
+    }
+    pos += (size_t)snprintf(g_scratch + pos, sizeof(g_scratch) - pos,
+                            "],\"count\":%d}", count);
+    return pos;
+}
+
+/* GET /api/modbus?addr=N&qty=M — read M holding registers via the same
+   map the Modbus TCP server exposes (FC03). */
+static uint16_t g_mbAddr = 0U;
+static uint16_t g_mbQty  = 1U;
+
+static uint16_t Dashboard_ParseU16Param(const char *reqLine, const char *key)
+{
+    const char *p = strstr(reqLine, key);
+    uint32_t v = 0U;
+    uint8_t  digits = 0U;
+    if (p == NULL) { return 0xFFFFU; }
+    p += strlen(key);
+    while ((*p >= '0') && (*p <= '9') && (digits < 5U))
+    {
+        v = (v * 10U) + (uint32_t)(*p - '0');
+        p++;
+        digits++;
+    }
+    if ((digits == 0U) || (v > 0xFFFFU)) { return 0xFFFFU; }
+    return (uint16_t)v;
+}
+
+static void Dashboard_ParseModbus(const char *reqLine)
+{
+    uint16_t a = Dashboard_ParseU16Param(reqLine, "addr=");
+    uint16_t q = Dashboard_ParseU16Param(reqLine, "qty=");
+    g_mbAddr = (a == 0xFFFFU) ? 0U : a;
+    g_mbQty  = ((q == 0xFFFFU) || (q == 0U) || (q > 32U)) ? 1U : q;
+    if (((uint32_t)g_mbAddr + g_mbQty) > 250U)
+    {
+        g_mbQty = (uint16_t)(250U - g_mbAddr);
+    }
+}
+
+static size_t Dashboard_BuildModbusJson(void)
+{
+    size_t pos = 0U;
+    uint16_t i;
+
+    pos += (size_t)snprintf(g_scratch + pos, sizeof(g_scratch) - pos,
+                            "{\"ok\":true,\"port\":%u,\"addr\":%u,\"regs\":[",
+                            (unsigned)MODBUS_PORT, (unsigned)g_mbAddr);
+    for (i = 0U; i < g_mbQty; i++)
+    {
+        bool ok;
+        uint16_t r = Modbus_ReadRegister((uint16_t)(g_mbAddr + i), &ok);
+        if (i > 0U)
+        {
+            g_scratch[pos++] = ',';
+            g_scratch[pos]   = '\0';
+        }
+        pos += (size_t)snprintf(g_scratch + pos, sizeof(g_scratch) - pos,
+                                "%u", (unsigned)(ok ? r : 0xFFFFU));
+    }
+    pos += (size_t)snprintf(g_scratch + pos, sizeof(g_scratch) - pos, "]}");
+    return pos;
+}
+
+static void Dashboard_StartSegment(DashSegment seg);   /* defined below */
+
+/* --------------------------------------------------------------------------
+   USB file upload (POST /api/usbupload/<size>?path=<relative>).
+
+   Same streaming shape as the OTA upload: headers are skipped via the
+   "\r\n\r\n" terminator, then body bytes stream into a FAT file through
+   USBStorage_WriteBegin/Append/End. Bounded by USB_STORAGE_UPLOAD_MAX.
+   -------------------------------------------------------------------------- */
+typedef enum
+{
+    DASH_USBUP_IDLE = 0,
+    DASH_USBUP_HEADERS,
+    DASH_USBUP_BODY
+} DashUsbUpState;
+
+static DashUsbUpState g_usbUpState    = DASH_USBUP_IDLE;
+static uint32_t       g_usbUpSize     = 0U;
+static uint32_t       g_usbUpReceived = 0U;
+static uint32_t       g_usbUpHdrMatch = 0U;
+static bool           g_usbUpOpened   = false;
+static uint32_t       g_usbUpAckSize  = 0U;
+
+static void Dashboard_UsbUpAbort(void)
+{
+    if (g_usbUpOpened)
+    {
+        /* Close the partial file, then remove it so a cancelled upload
+           doesn't leave a truncated file behind on the stick. */
+        (void)USBStorage_WriteEnd();
+        (void)USBStorage_DeleteFile(g_usbFilePath);
+    }
+    g_usbUpState    = DASH_USBUP_IDLE;
+    g_usbUpSize     = 0U;
+    g_usbUpReceived = 0U;
+    g_usbUpHdrMatch = 0U;
+    g_usbUpOpened   = false;
+}
+
+static size_t Dashboard_BuildUsbUpJson(void)
+{
+    size_t pos = (size_t)snprintf(g_scratch, sizeof(g_scratch),
+        "{\"ok\":true,\"path\":");
+    pos = Dashboard_AppendJsonStr(g_scratch, sizeof(g_scratch), pos,
+                                  g_usbFilePath);
+    pos += (size_t)snprintf(g_scratch + pos, sizeof(g_scratch) - pos,
+        ",\"size\":%lu}", (unsigned long)g_usbUpAckSize);
+    return pos;
+}
+
+static size_t Dashboard_BuildUsbUpErrJson(void)
+{
+    size_t pos = (size_t)snprintf(g_scratch, sizeof(g_scratch),
+        "{\"ok\":false,\"path\":");
+    pos = Dashboard_AppendJsonStr(g_scratch, sizeof(g_scratch), pos,
+                                  g_usbFilePath);
+    pos += (size_t)snprintf(g_scratch + pos, sizeof(g_scratch) - pos,
+        ",\"err\":%d}", USBStorage_LastFileError());
+    return pos;
+}
+
+/* GET /api/usbdelete?path=<relative> — delete one file on the stick. */
+static size_t Dashboard_BuildUsbDelJson(void)
+{
+    bool   ok  = (g_usbFilePath[0] != '\0') &&
+                 USBStorage_DeleteFile(g_usbFilePath);
+    size_t pos = (size_t)snprintf(g_scratch, sizeof(g_scratch),
+        "{\"ok\":%s,\"path\":", ok ? "true" : "false");
+    pos = Dashboard_AppendJsonStr(g_scratch, sizeof(g_scratch), pos,
+                                  g_usbFilePath);
+    pos += (size_t)snprintf(g_scratch + pos, sizeof(g_scratch) - pos,
+        ",\"err\":%d}", USBStorage_LastFileError());
+    return pos;
+}
+
+static void Dashboard_UsbUpFinalize(void)
+{
+    bool ok = g_usbUpOpened && USBStorage_WriteEnd();
+
+    if (ok)
+    {
+        g_usbUpAckSize       = g_usbUpReceived;
+        g_jsonBodyBuilder    = Dashboard_BuildUsbUpJson;
+        g_jsonHasConsole     = false;
+        Dashboard_StartSegment(DASH_SEG_JSON_HEAD);
+    }
+    else
+    {
+        g_jsonBodyBuilder = Dashboard_BuildUsbUpErrJson;
+        g_jsonHasConsole  = false;
+        Dashboard_StartSegment(DASH_SEG_JSON_HEAD);
+    }
+    g_usbUpState    = DASH_USBUP_IDLE;
+    g_usbUpSize     = 0U;
+    g_usbUpReceived = 0U;
+    g_usbUpHdrMatch = 0U;
+    g_usbUpOpened   = false;
+}
+
+static void Dashboard_UsbUpPump(TCP_SOCKET s)
+{
+    uint8_t  chunk[128];
+    uint16_t n;
+
+    while ((n = TCPIP_TCP_GetIsReady(s)) > 0U)
+    {
+        if (n > (uint16_t)sizeof(chunk))
+        {
+            n = (uint16_t)sizeof(chunk);
+        }
+        n = TCPIP_TCP_ArrayGet(s, chunk, n);
+        if (n == 0U)
+        {
+            break;
+        }
+
+        if (g_usbUpState == DASH_USBUP_HEADERS)
+        {
+            static const uint8_t term[4] = {'\r', '\n', '\r', '\n'};
+            for (uint16_t i = 0U; i < n; i++)
+            {
+                if (chunk[i] == term[g_usbUpHdrMatch])
+                {
+                    g_usbUpHdrMatch++;
+                    if (g_usbUpHdrMatch == 4U)
+                    {
+                        g_usbUpHdrMatch = 0U;
+                        g_usbUpState    = DASH_USBUP_BODY;
+                        uint16_t bodyLen = (uint16_t)(n - (i + 1U));
+                        if ((bodyLen > 0U) && g_usbUpOpened)
+                        {
+                            if (USBStorage_WriteAppend(&chunk[i + 1U], bodyLen))
+                            {
+                                g_usbUpReceived += bodyLen;
+                            }
+                            else
+                            {
+                                Dashboard_UsbUpFinalize();
+                                return;
+                            }
+                        }
+                        break;
+                    }
+                }
+                else
+                {
+                    g_usbUpHdrMatch = (chunk[i] == '\r') ? 1U : 0U;
+                }
+            }
+        }
+        else if (g_usbUpState == DASH_USBUP_BODY)
+        {
+            if ((g_usbUpReceived + n) > g_usbUpSize)
+            {
+                n = (uint16_t)(g_usbUpSize - g_usbUpReceived);
+            }
+            if ((n > 0U) && g_usbUpOpened)
+            {
+                if (USBStorage_WriteAppend(chunk, n))
+                {
+                    g_usbUpReceived += n;
+                }
+                else
+                {
+                    Dashboard_UsbUpFinalize();
+                    return;
+                }
+            }
+        }
+
+        if ((g_usbUpState == DASH_USBUP_BODY) && (g_usbUpReceived >= g_usbUpSize))
+        {
+            Dashboard_UsbUpFinalize();
+            return;
+        }
+    }
+
+    if ((g_usbUpState == DASH_USBUP_BODY) && (g_usbUpReceived >= g_usbUpSize))
+    {
+        Dashboard_UsbUpFinalize();
+    }
+}
+
+/* Parsed /api/cantx parameters */
+static uint32_t g_canTxId;
+static uint8_t  g_canTxData[CAN_MAX_DATA];
+static uint8_t  g_canTxLen;
+static bool     g_canTxExt;
+
+static int Dashboard_HexVal(char c)
+{
+    if ((c >= '0') && (c <= '9')) { return c - '0'; }
+    if ((c >= 'A') && (c <= 'F')) { return c - 'A' + 10; }
+    if ((c >= 'a') && (c <= 'f')) { return c - 'a' + 10; }
+    return -1;
+}
+
+/* GET /api/cantx?id=0x...&data=HEX&ext=0|1 — queue one CAN frame */
+static void Dashboard_ParseCanTx(const char *reqLine)
+{
+    const char *p;
+    g_canTxId = 0U; g_canTxLen = 0U; g_canTxExt = false;
+
+    p = strstr(reqLine, "id=");
+    if (p != NULL)
+    {
+        /* Parse 0x-prefixed hex or decimal manually — avoids pulling in
+           strtoul/stdlib for a handful of bytes of flash. */
+        p += 3;
+        bool isHex = false;
+        if ((p[0] == '0') && ((p[1] == 'x') || (p[1] == 'X')))
+        {
+            isHex = true;
+            p += 2;
+        }
+        uint32_t v = 0U;
+        if (isHex)
+        {
+            while (Dashboard_HexVal(*p) >= 0)
+            {
+                v = (v << 4) | (uint32_t)Dashboard_HexVal(*p);
+                p++;
+            }
+        }
+        else
+        {
+            while ((*p >= '0') && (*p <= '9'))
+            {
+                v = v * 10U + (uint32_t)(*p - '0');
+                p++;
+            }
+        }
+        g_canTxId = v;
+    }
+    p = strstr(reqLine, "data=");
+    if (p != NULL)
+    {
+        p += 5;
+        while (((g_canTxLen * 2U) < CAN_MAX_DATA * 2U) &&
+               (Dashboard_HexVal(p[0]) >= 0) && (Dashboard_HexVal(p[1]) >= 0))
+        {
+            g_canTxData[g_canTxLen++] =
+                (uint8_t)((Dashboard_HexVal(p[0]) << 4) |
+                          Dashboard_HexVal(p[1]));
+            p += 2;
+        }
+    }
+    p = strstr(reqLine, "ext=");
+    if ((p != NULL) && (p[4] == '1'))
+    {
+        g_canTxExt = true;
+    }
+}
+
+static size_t Dashboard_BuildCanTxJson(void)
+{
+    bool ok = CAN_Send(g_canTxId, g_canTxData, g_canTxLen, g_canTxExt);
+    int len = snprintf(g_scratch, sizeof(g_scratch),
+                       "{\"ok\":%s,\"id\":\"0x%08lX\",\"len\":%u}",
+                       ok ? "true" : "false",
+                       (unsigned long)g_canTxId, (unsigned)g_canTxLen);
+    if ((len < 0) || ((size_t)len >= sizeof(g_scratch)))
+    {
+        len = (int)sizeof(g_scratch) - 1;
+    }
+    return (size_t)len;
+}
+
+/* GET /api/canflush — drop all pending RX frames */
+static size_t Dashboard_BuildCanFlushJson(void)
+{
+    CAN_RxFlush();
+    return (size_t)snprintf(g_scratch, sizeof(g_scratch), "{\"ok\":true}");
+}
+
+/* ------------------------------------------------------------------ */
+/* /api/version — firmware identity + latched reset cause             */
+/* ------------------------------------------------------------------ */
+
+static uint32_t g_resetCause    = 0xFFFFFFFFu;
+static bool     g_resetCauseRd  = false;
+
+static uint32_t Dashboard_ResetCauseGet(void)
+{
+    if (!g_resetCauseRd)
+    {
+        g_resetCause   = RCON_ResetCauseGet();
+        g_resetCauseRd = true;
+    }
+    return g_resetCause;
+}
+
+static const char *Dashboard_ResetReason(uint32_t cause)
+{
+    if (cause == 0xFFFFFFFFu)
+    {
+        return "unread";
+    }
+    if ((cause & RST_WDTO) != 0u)  { return "watchdog"; }
+    if ((cause & RST_SWR)  != 0u)  { return "software"; }
+    if ((cause & RST_POR)  != 0u)  { return "power-on"; }
+    if ((cause & RST_BOR)  != 0u)  { return "brownout"; }
+    if ((cause & RST_EXTR) != 0u)  { return "external"; }
+    if ((cause & RST_VREGS)!= 0u)  { return "vreg"; }
+    if ((cause & RST_CMR)  != 0u)  { return "cmr"; }
+    if ((cause & RST_IDLE) != 0u)  { return "idle"; }
+    if ((cause & RST_SLEEP)!= 0u)  { return "sleep"; }
+    return "none";
+}
+
+static size_t Dashboard_BuildVersionJson(void)
+{
+    uint32_t cause = Dashboard_ResetCauseGet();
+
+    #pragma GCC diagnostic push
+    #pragma GCC diagnostic ignored "-Wformat-truncation"
+    int len = snprintf(g_scratch, sizeof(g_scratch),
+        "{\"ok\":true,\"fw\":\"" FW_VERSION "\",\"mcu\":\"PIC32MX795F512L\","
+        "\"build\":\"" __DATE__ " " __TIME__ "\","
+        "\"reset\":\"0x%08lX\",\"reason\":\"%s\"}",
+        (unsigned long)cause, Dashboard_ResetReason(cause));
+    #pragma GCC diagnostic pop
+    if ((len < 0) || ((size_t)len >= sizeof(g_scratch)))
+    {
+        len = (int)sizeof(g_scratch) - 1;
+    }
+    return (size_t)len;
+}
+
+/* ------------------------------------------------------------------ */
+/* /api/dns?name=<host> — async DNS lookup via the Harmony DNS client */
+/* ------------------------------------------------------------------ */
+
+static char g_dnsQuery[64];
+
+static void Dashboard_ParseDnsName(const char *reqLine)
+{
+    const char *p = strstr(reqLine, "name=");
+    size_t i = 0U;
+
+    g_dnsQuery[0] = '\0';
+    if (p == NULL)
+    {
+        return;
+    }
+    p += 5U;
+    while ((i < (sizeof(g_dnsQuery) - 1U)) && (p[i] != '\0')
+           && (p[i] != ' ') && (p[i] != '\r') && (p[i] != '\n'))
+    {
+        char c = p[i];
+        bool ok = ((c >= 'a') && (c <= 'z')) || ((c >= 'A') && (c <= 'Z'))
+               || ((c >= '0') && (c <= '9')) || (c == '.') || (c == '-');
+        if (!ok)
+        {
+            g_dnsQuery[0] = '\0';
+            return;
+        }
+        g_dnsQuery[i] = c;
+        i++;
+    }
+    g_dnsQuery[i] = '\0';
+}
+
+static size_t Dashboard_BuildDnsJson(void)
+{
+    /* DNS client module is disabled for flash budget — endpoint stays as a
+       validated placeholder until UDP/DNS client headroom is available. */
+    if (g_dnsQuery[0] == '\0')
+    {
+        return (size_t)snprintf(g_scratch, sizeof(g_scratch),
+                                "{\"ok\":false,\"err\":\"bad-name\"}");
+    }
+    return (size_t)snprintf(g_scratch, sizeof(g_scratch),
+        "{\"ok\":false,\"name\":\"%s\",\"state\":\"unavailable\"}", g_dnsQuery);
+}
+
+/* ------------------------------------------------------------------ */
+/* /api/ntp — SNTP client status + controls                           */
+/*   GET /api/ntp                 -> status JSON                        */
+/*   GET /api/ntp?server=a.b.c.d  -> set NTP server (IPv4 literal)      */
+/*   GET /api/ntp?sync=1          -> force an immediate poll            */
+/* ------------------------------------------------------------------ */
+
+static char  g_ntpServerArg[20];
+static bool  g_ntpServerSet    = false;
+static bool  g_ntpSyncRequested = false;
+
+static void Dashboard_ParseNtp(const char *reqLine)
+{
+    const char *p;
+    size_t i = 0U;
+
+    g_ntpServerArg[0]   = '\0';
+    g_ntpServerSet      = false;
+    g_ntpSyncRequested  = false;
+
+    p = strstr(reqLine, "server=");
+    if (p != NULL)
+    {
+        p += 7U;
+        while ((i < (sizeof(g_ntpServerArg) - 1U)) && (p[i] != '\0')
+               && (p[i] != ' ') && (p[i] != '\r') && (p[i] != '\n')
+               && (p[i] != '&'))
+        {
+            g_ntpServerArg[i] = p[i];
+            i++;
+        }
+        g_ntpServerArg[i] = '\0';
+        g_ntpServerSet = true;
+    }
+    if (strstr(reqLine, "sync=1") != NULL)
+    {
+        g_ntpSyncRequested = true;
+    }
+}
+
+/* Build the /api/ntp status JSON into g_scratch; returns body length. */
+static size_t Dashboard_BuildNtpJson(void)
+{
+    char srv[20];
+    int len;
+    bool serverSet = g_ntpServerSet;
+    bool syncReq   = g_ntpSyncRequested;
+
+    if (serverSet)
+    {
+        (void)NTP_SetServer(g_ntpServerArg);
+        g_ntpServerSet = false;
+    }
+    if (syncReq)
+    {
+        NTP_RequestSync();
+        g_ntpSyncRequested = false;
+    }
+
+    /* unix seconds only — the browser formats local time from `unix`. */
+    NTP_GetServer(srv, sizeof(srv));
+    #pragma GCC diagnostic push
+    #pragma GCC diagnostic ignored "-Wformat-truncation"
+    len = snprintf(g_scratch, sizeof(g_scratch),
+        "{\"ok\":true,\"synced\":%d,\"unix\":%lu,"
+        "\"server\":\"%s\",\"serverSet\":%s,\"syncRequested\":%s,"
+        "\"lastSyncAge\":%lu,\"nextSyncIn\":%lu,\"polls\":%lu,\"rx\":%lu,\"errs\":%lu}",
+        NTP_IsSynced() ? 1 : 0,
+        (unsigned long)(NTP_IsSynced() ? NTP_GetUnixTime() : 0U),
+        srv,
+        serverSet ? "true" : "false",
+        syncReq ? "true" : "false",
+        (unsigned long)NTP_SecsSinceSync(),
+        (unsigned long)NTP_SecsToNextSync(),
+        (unsigned long)NTP_PollCount(),
+        (unsigned long)NTP_RxCount(),
+        (unsigned long)NTP_ErrCount());
+    #pragma GCC diagnostic pop
+    if ((len < 0) || ((size_t)len >= sizeof(g_scratch)))
+    {
+        len = (int)sizeof(g_scratch) - 1;
+    }
+    return (size_t)len;
+}
+
+/* ------------------------------------------------------------------ */
+/* /api/settings — persisted device settings                          */
+/*   GET /api/settings                 -> status JSON                  */
+/*   ?node=N (1-250)  ?auth=0|1  ?ntp=a.b.c.d|default                  */
+/* Mutations are applied and saved to flash immediately.               */
+/* ------------------------------------------------------------------ */
+
+static bool     g_setNodePending = false;
+static uint16_t g_setNodeVal     = 0U;
+static bool     g_setAuthPending = false;
+static bool     g_setAuthVal     = false;
+static bool     g_setNtpPending  = false;
+static bool     g_setNtpDefault  = false;
+static char     g_setNtpArg[20];
+
+static void Dashboard_ParseSettings(const char *reqLine)
+{
+    const char *p;
+    uint32_t v = 0U;
+    int digits = 0;
+
+    g_setNodePending = false;
+    g_setAuthPending = false;
+    g_setNtpPending  = false;
+    g_setNtpDefault  = false;
+
+    p = strstr(reqLine, "node=");
+    if (p != NULL)
+    {
+        p += 5U;
+        while ((*p >= '0') && (*p <= '9') && (digits < 4))
+        {
+            v = v * 10U + (uint32_t)(*p - '0');
+            p++;
+            digits++;
+        }
+        if (digits > 0)
+        {
+            g_setNodeVal     = (uint16_t)v;
+            g_setNodePending = true;
+        }
+    }
+    p = strstr(reqLine, "auth=");
+    if (p != NULL)
+    {
+        p += 5U;
+        g_setAuthVal     = (*p == '1');
+        g_setAuthPending = true;
+    }
+    p = strstr(reqLine, "ntp=");
+    if (p != NULL)
+    {
+        p += 4U;
+        if (strncmp(p, "default", 7) == 0)
+        {
+            g_setNtpDefault = true;
+        }
+        else
+        {
+            size_t i = 0U;
+            while ((i < (sizeof(g_setNtpArg) - 1U)) && (p[i] != '\0')
+                   && (p[i] != ' ') && (p[i] != '\r') && (p[i] != '\n')
+                   && (p[i] != '&'))
+            {
+                g_setNtpArg[i] = p[i];
+                i++;
+            }
+            g_setNtpArg[i] = '\0';
+        }
+        g_setNtpPending = true;
+    }
+}
+
+static size_t Dashboard_BuildSettingsJson(void)
+{
+    char ntpBuf[20];
+    uint8_t ntpIp[4];
+    int len;
+    bool saved = true;
+    bool nodeOk = true;
+
+    if (g_setNodePending)
+    {
+        nodeOk = SETTINGS_NodeIdSet(g_setNodeVal) && Modbus_NodeIdSet(g_setNodeVal);
+        if (nodeOk)
+        {
+            saved = SETTINGS_Save();
+        }
+    }
+    if (g_setAuthPending)
+    {
+        SETTINGS_AuthEnabledSet(g_setAuthVal);
+        saved = SETTINGS_Save() && saved;
+    }
+    if (g_setNtpPending)
+    {
+        if (g_setNtpDefault)
+        {
+            NTP_SetServerDefault();
+        }
+        else if (!NTP_SetServer(g_setNtpArg))
+        {
+            saved = false;
+        }
+    }
+
+    if (SETTINGS_NtpServerGet(ntpIp))
+    {
+        (void)snprintf(ntpBuf, sizeof(ntpBuf), "%u.%u.%u.%u",
+                       (unsigned)ntpIp[0], (unsigned)ntpIp[1],
+                       (unsigned)ntpIp[2], (unsigned)ntpIp[3]);
+    }
+    else
+    {
+        NTP_GetServer(ntpBuf, sizeof(ntpBuf));
+    }
+
+    #pragma GCC diagnostic push
+    #pragma GCC diagnostic ignored "-Wformat-truncation"
+    len = snprintf(g_scratch, sizeof(g_scratch),
+        "{\"ok\":%s,\"node\":%u,\"auth\":%s,\"ntp\":\"%s\",\"saved\":%s}",
+        (nodeOk && saved) ? "true" : "false",
+        (unsigned)Modbus_NodeIdGet(),
+        SETTINGS_AuthEnabledGet() ? "true" : "false",
+        ntpBuf,
+        saved ? "true" : "false");
+    #pragma GCC diagnostic pop
+    if ((len < 0) || ((size_t)len >= sizeof(g_scratch)))
+    {
+        len = (int)sizeof(g_scratch) - 1;
+    }
+    return (size_t)len;
+}
+
+/* ------------------------------------------------------------------ */
+/* /api/webhook — outbound HTTP POST client (#10)                      */
+/*   GET /api/webhook                        -> status JSON             */
+/*   GET /api/webhook?ip=a.b.c.d&port=N&path=/x[&body=...] -> queue POST */
+/* ------------------------------------------------------------------ */
+
+#define DASH_WH_PATH_MAX 64U
+#define DASH_WH_BODY_MAX 128U
+static char  g_whIp[20];
+static char  g_whPath[DASH_WH_PATH_MAX];
+static char  g_whBody[DASH_WH_BODY_MAX];
+static bool  g_whHasIp   = false;
+static bool  g_whHasPort = false;
+static bool  g_whHasPath = false;
+static bool  g_whSend    = false;
+static uint16_t g_whPort = 80U;
+static bool  g_whSendResult = false;
+
+static void Dashboard_WhArg(char *dst, size_t dstSize, const char *reqLine,
+                            const char *key)
+{
+    const char *p = strstr(reqLine, key);
+    size_t i = 0U;
+    dst[0] = '\0';
+    if (p == NULL)
+    {
+        return;
+    }
+    p += strlen(key);
+    while ((i < dstSize - 1U) && (*p != '\0') && (*p != ' ')
+           && (*p != '\r') && (*p != '\n') && (*p != '&'))
+    {
+        dst[i++] = *p++;
+    }
+    dst[i] = '\0';
+}
+
+static void Dashboard_ParseWebhook(const char *reqLine)
+{
+    unsigned v = 0U;
+    int digits = 0;
+    const char *p;
+
+    g_whHasIp = g_whHasPort = g_whHasPath = g_whSend = false;
+    g_whPort  = 80U;
+    g_whSendResult = false;
+
+    Dashboard_WhArg(g_whIp, sizeof(g_whIp), reqLine, "ip=");
+    Dashboard_WhArg(g_whPath, sizeof(g_whPath), reqLine, "path=");
+    Dashboard_WhArg(g_whBody, sizeof(g_whBody), reqLine, "body=");
+    g_whHasIp = (g_whIp[0] != '\0');
+    g_whHasPath = (g_whPath[0] != '\0');
+
+    p = strstr(reqLine, "port=");
+    if (p != NULL)
+    {
+        p += 5U;
+        while ((*p >= '0') && (*p <= '9') && (digits < 5))
+        {
+            v = v * 10U + (unsigned)(*p - '0');
+            p++;
+            digits++;
+        }
+        if ((digits > 0) && (v > 0U) && (v <= 65535U))
+        {
+            g_whPort     = (uint16_t)v;
+            g_whHasPort  = true;
+        }
+    }
+    if (g_whHasIp)
+    {
+        g_whSend = true;
+    }
+}
+
+static size_t Dashboard_BuildWebhookJson(void)
+{
+    static const char *const stateNames[] =
+        { "idle", "connect", "send", "drain", "done" };
+    int len;
+    WhkState st;
+
+    if (g_whSend)
+    {
+        g_whSendResult = Webhook_Send(g_whIp, g_whPort,
+                                      g_whHasPath ? g_whPath : NULL,
+                                      g_whBody[0] != '\0' ? g_whBody : NULL);
+    }
+    st = Webhook_GetState();
+
+    #pragma GCC diagnostic push
+    #pragma GCC diagnostic ignored "-Wformat-truncation"
+    len = snprintf(g_scratch, sizeof(g_scratch),
+        "{\"ok\":%s,\"state\":\"%s\",\"result\":%d,"
+        "\"sent\":%lu,\"fail\":%lu}",
+        g_whSend ? (g_whSendResult ? "true" : "false") : "true",
+        (st <= WHK_DONE) ? stateNames[st] : "?",
+        Webhook_GetResult(),
+        (unsigned long)Webhook_GetSentCount(),
+        (unsigned long)Webhook_GetFailCount());
+    #pragma GCC diagnostic pop
+    if ((len < 0) || ((size_t)len >= sizeof(g_scratch)))
+    {
+        len = (int)sizeof(g_scratch) - 1;
+    }
+    return (size_t)len;
+}
+
 static size_t Dashboard_BuildFwJson(void)
 {
     #pragma GCC diagnostic push
@@ -1169,29 +1647,6 @@ static void Dashboard_ParseUsbFilePath(const char *reqLine)
     g_usbFilePath[dst] = '\0';
 }
 
-static void Dashboard_ParseUsbDebugStage(const char *reqLine)
-{
-    const char *stageParam = strstr(reqLine, "stage=");
-    int val = 0;
-
-    g_usbDebugStage = 0;
-    if (stageParam == NULL)
-    {
-        return;
-    }
-    stageParam += 6U;
-    while ((*stageParam >= '0') && (*stageParam <= '9'))
-    {
-        val = (val * 10) + (*stageParam - '0');
-        if (val > 9)
-        {
-            val = 9;  /* clamp; probe only defines 0..2 anyway */
-            break;
-        }
-        stageParam++;
-    }
-    g_usbDebugStage = val;
-}
 
 /* Appends a JSON string literal (with surrounding quotes) for a raw name.
    Escapes '"', '\\' and control chars so FAT/LFN names cannot break JSON. */
@@ -1242,9 +1697,14 @@ static void Dashboard_StartSegment(DashSegment seg)
 
     switch (seg)
     {
+        case DASH_SEG_SHELL_HDR:
+            g_dashSegData = DASH_HDR_SHELL;
+            g_dashSegLen  = sizeof(DASH_HDR_SHELL) - 1U;
+            break;
+
         case DASH_SEG_SHELL:
-            g_dashSegData = DASH_SHELL;
-            g_dashSegLen  = sizeof(DASH_SHELL) - 1U;
+            g_dashSegData = (const char *)DASH_SHELL_GZ;
+            g_dashSegLen  = DASH_SHELL_GZ_LEN;
             break;
 
         case DASH_SEG_JSON_HEAD:
@@ -1265,6 +1725,11 @@ static void Dashboard_StartSegment(DashSegment seg)
         case DASH_SEG_CMD_ACK:
             g_dashSegData = DASH_CMD_ACK;
             g_dashSegLen  = sizeof(DASH_CMD_ACK) - 1U;
+            break;
+
+        case DASH_SEG_AUTH:
+            g_dashSegData = DASH_AUTH_RESP;
+            g_dashSegLen  = sizeof(DASH_AUTH_RESP) - 1U;
             break;
 
         default:
@@ -1419,6 +1884,7 @@ void Dashboard_Tasks(void)
            in-flight send doesn't bleed into the next connection. */
         g_dashSeg = DASH_SEG_NONE;
         Dashboard_FwAbort();
+        Dashboard_UsbUpAbort();
         return;
     }
 
@@ -1467,6 +1933,10 @@ void Dashboard_Tasks(void)
                     Dashboard_StartSegment(DASH_SEG_JSON_FOOT);
                     break;
 
+                case DASH_SEG_SHELL_HDR:
+                    Dashboard_StartSegment(DASH_SEG_SHELL);
+                    break;
+
                 case DASH_SEG_SHELL:
                 case DASH_SEG_JSON_FOOT:
                 case DASH_SEG_CMD_ACK:
@@ -1484,6 +1954,13 @@ void Dashboard_Tasks(void)
     if (g_fwState != DASH_FW_IDLE)
     {
         Dashboard_FwPump(g_dashSocket);
+        return;
+    }
+
+    /* USB file upload in progress: stream body bytes into the FAT file. */
+    if (g_usbUpState != DASH_USBUP_IDLE)
+    {
+        Dashboard_UsbUpPump(g_dashSocket);
         return;
     }
 
@@ -1560,6 +2037,88 @@ void Dashboard_Tasks(void)
         /* Invalid declared size: fall through and treat as an unknown route. */
     }
 
+    /* USB file upload route: POST /api/usbupload/<byteCount>?path=<name>.
+       Same header-terminator handoff as the firmware upload. */
+    const char *usbUpPath = strstr(reqBuf, "/api/usbupload/");
+    if (usbUpPath != NULL)
+    {
+        uint32_t declared = 0U;
+        const char *pDig  = usbUpPath + 15U;  /* strlen("/api/usbupload/") */
+        while ((*pDig >= '0') && (*pDig <= '9'))
+        {
+            declared = (declared * 10U) + (uint32_t)(*pDig - '0');
+            pDig++;
+        }
+
+        if ((declared > 0U) && (declared <= USB_STORAGE_UPLOAD_MAX))
+        {
+            Dashboard_ParseUsbFilePath(reqBuf);
+            if (g_usbFilePath[0] != '\0')
+            {
+                const char *lineEnd = strstr(reqBuf, "\r\n");
+                const char *rest    = (lineEnd != NULL) ? (lineEnd + 2) : reqBuf;
+                size_t      restLen = (size_t)n - (size_t)(rest - reqBuf);
+                const char *term    = NULL;
+
+                for (size_t i = 0U; (restLen >= 4U) && (i + 4U <= restLen); i++)
+                {
+                    if (memcmp(rest + i, "\r\n\r\n", 4) == 0)
+                    {
+                        term = rest + i;
+                        break;
+                    }
+                }
+
+                g_usbUpOpened   = USBStorage_WriteBegin(g_usbFilePath);
+                g_usbUpSize     = declared;
+                g_usbUpReceived = 0U;
+
+                if (!g_usbUpOpened)
+                {
+                    /* Open failed (unmounted/bad path/disk error): answer
+                       now rather than parking the session in BODY state. */
+                    g_usbUpState = DASH_USBUP_IDLE;
+                    g_jsonBodyBuilder = Dashboard_BuildUsbUpErrJson;
+                    g_jsonHasConsole  = false;
+                    Dashboard_StartSegment(DASH_SEG_JSON_HEAD);
+                    return;
+                }
+
+                if (term != NULL)
+                {
+                    size_t bodyLen = restLen - (size_t)(term - rest) - 4U;
+                    if (bodyLen > (size_t)declared)
+                    {
+                        bodyLen = (size_t)declared;   /* clamp overrun */
+                    }
+                    g_usbUpState = DASH_USBUP_BODY;
+                    if ((bodyLen > 0U) && g_usbUpOpened)
+                    {
+                        if (USBStorage_WriteAppend((const uint8_t *)term + 4,
+                                                   bodyLen))
+                        {
+                            g_usbUpReceived += (uint32_t)bodyLen;
+                        }
+                        else
+                        {
+                            Dashboard_UsbUpFinalize();
+                            return;
+                        }
+                    }
+                }
+                else
+                {
+                    g_usbUpState    = DASH_USBUP_HEADERS;
+                    g_usbUpHdrMatch = Dashboard_FwSeedMatch(rest, restLen);
+                }
+
+                Dashboard_UsbUpPump(g_dashSocket);
+                return;
+            }
+        }
+        /* Invalid size/path: fall through to the unknown-route shell. */
+    }
+
     /* Discard any remaining buffered bytes (request headers/body we don't need) */
     uint16_t remaining = TCPIP_TCP_GetIsReady(g_dashSocket);
     while (remaining > 0U)
@@ -1588,7 +2147,18 @@ void Dashboard_Tasks(void)
        Legacy endpoints (kept for the SPA):
          GET /api/status     -> full status JSON with console tail
          GET /cmd?cmd=...    -> 204 ack (LED control actions) */
-    if (strstr(reqBuf, "/api/status") != NULL)
+    /* Auth gate (#9): when enabled via /api/settings?auth=1, every /api
+       and /cmd route requires ?key=DASH_AUTH_KEY. /api/settings stays
+       open so the gate can always be lifted; the SPA shell ("/") is
+       public but its API calls will 401 until the key is supplied. */
+    if (SETTINGS_AuthEnabledGet()
+        && ((strstr(reqBuf, "/api/") != NULL) || (strstr(reqBuf, "/cmd") != NULL))
+        && (strstr(reqBuf, "/api/settings") == NULL)
+        && (strstr(reqBuf, "key=" DASH_AUTH_KEY) == NULL))
+    {
+        Dashboard_StartSegment(DASH_SEG_AUTH);
+    }
+    else if (strstr(reqBuf, "/api/status") != NULL)
     {
         g_jsonBodyBuilder = Dashboard_BuildJsonBody;
         g_jsonHasConsole  = true;
@@ -1618,9 +2188,57 @@ void Dashboard_Tasks(void)
         g_jsonHasConsole  = false;
         Dashboard_StartSegment(DASH_SEG_JSON_HEAD);
     }
+    else if (strstr(reqBuf, "/api/version") != NULL)
+    {
+        g_jsonBodyBuilder = Dashboard_BuildVersionJson;
+        g_jsonHasConsole  = false;
+        Dashboard_StartSegment(DASH_SEG_JSON_HEAD);
+    }
+    else if (strstr(reqBuf, "/api/dns") != NULL)
+    {
+        Dashboard_ParseDnsName(reqBuf);
+        g_jsonBodyBuilder = Dashboard_BuildDnsJson;
+        g_jsonHasConsole  = false;
+        Dashboard_StartSegment(DASH_SEG_JSON_HEAD);
+    }
+    else if (strstr(reqBuf, "/api/ntp") != NULL)
+    {
+        Dashboard_ParseNtp(reqBuf);
+        g_jsonBodyBuilder = Dashboard_BuildNtpJson;
+        g_jsonHasConsole  = false;
+        Dashboard_StartSegment(DASH_SEG_JSON_HEAD);
+    }
+    else if (strstr(reqBuf, "/api/webhook") != NULL)
+    {
+        Dashboard_ParseWebhook(reqBuf);
+        g_jsonBodyBuilder = Dashboard_BuildWebhookJson;
+        g_jsonHasConsole  = false;
+        Dashboard_StartSegment(DASH_SEG_JSON_HEAD);
+    }
+    else if (strstr(reqBuf, "/api/settings") != NULL)
+    {
+        Dashboard_ParseSettings(reqBuf);
+        g_jsonBodyBuilder = Dashboard_BuildSettingsJson;
+        g_jsonHasConsole  = false;
+        Dashboard_StartSegment(DASH_SEG_JSON_HEAD);
+    }
+    else if (strstr(reqBuf, "/api/modbus") != NULL)
+    {
+        Dashboard_ParseModbus(reqBuf);
+        g_jsonBodyBuilder = Dashboard_BuildModbusJson;
+        g_jsonHasConsole  = false;
+        Dashboard_StartSegment(DASH_SEG_JSON_HEAD);
+    }
     else if (strstr(reqBuf, "/api/usbstatus") != NULL)
     {
         g_jsonBodyBuilder = Dashboard_BuildUsbStatusJson;
+        g_jsonHasConsole  = false;
+        Dashboard_StartSegment(DASH_SEG_JSON_HEAD);
+    }
+    else if (strstr(reqBuf, "/api/usbdelete") != NULL)
+    {
+        Dashboard_ParseUsbFilePath(reqBuf);
+        g_jsonBodyBuilder = Dashboard_BuildUsbDelJson;
         g_jsonHasConsole  = false;
         Dashboard_StartSegment(DASH_SEG_JSON_HEAD);
     }
@@ -1633,17 +2251,35 @@ void Dashboard_Tasks(void)
         g_jsonHasConsole  = false;
         Dashboard_StartSegment(DASH_SEG_JSON_HEAD);
     }
-    else if (strstr(reqBuf, "/api/usbdebug") != NULL)
-    {
-        Dashboard_ParseUsbDebugStage(reqBuf);
-        g_jsonBodyBuilder = Dashboard_BuildUsbDebugJson;
-        g_jsonHasConsole  = false;
-        Dashboard_StartSegment(DASH_SEG_JSON_HEAD);
-    }
     else if (strstr(reqBuf, "/api/usbfile") != NULL)
     {
         Dashboard_ParseUsbFilePath(reqBuf);
         g_jsonBodyBuilder = Dashboard_BuildUsbFileJson;
+        g_jsonHasConsole  = false;
+        Dashboard_StartSegment(DASH_SEG_JSON_HEAD);
+    }
+    else if (strstr(reqBuf, "/api/canstatus") != NULL)
+    {
+        g_jsonBodyBuilder = Dashboard_BuildCanStatusJson;
+        g_jsonHasConsole  = false;
+        Dashboard_StartSegment(DASH_SEG_JSON_HEAD);
+    }
+    else if (strstr(reqBuf, "/api/canrx") != NULL)
+    {
+        g_jsonBodyBuilder = Dashboard_BuildCanRxJson;
+        g_jsonHasConsole  = false;
+        Dashboard_StartSegment(DASH_SEG_JSON_HEAD);
+    }
+    else if (strstr(reqBuf, "/api/cantx") != NULL)
+    {
+        Dashboard_ParseCanTx(reqBuf);
+        g_jsonBodyBuilder = Dashboard_BuildCanTxJson;
+        g_jsonHasConsole  = false;
+        Dashboard_StartSegment(DASH_SEG_JSON_HEAD);
+    }
+    else if (strstr(reqBuf, "/api/canflush") != NULL)
+    {
+        g_jsonBodyBuilder = Dashboard_BuildCanFlushJson;
         g_jsonHasConsole  = false;
         Dashboard_StartSegment(DASH_SEG_JSON_HEAD);
     }
@@ -1661,7 +2297,7 @@ void Dashboard_Tasks(void)
     }
     else
     {
-        Dashboard_StartSegment(DASH_SEG_SHELL);
+        Dashboard_StartSegment(DASH_SEG_SHELL_HDR);
     }
     /* The g_dashSeg branch above takes over from the next call (or
        immediately, if Dashboard_Tasks() is invoked again this same

@@ -57,14 +57,7 @@ Microchip or any third party.
 #include <cp0defs.h>
 #endif // defined(TCPIP_STACK_TIME_MEASUREMENT)
 
-/* Debug: extern console print for bare-metal debugging */
-extern void Console_Println(const char *msg);
-
 #define TCPIP_STACK_HDR_MESSAGE   "TCP/IP Stack: "
-
-/* Debug: track TCPIP init failure code (0 = success, >0 = failed at step N) */
-int g_tcpipInitFailCode = 0;
-int g_tcpipBringUpFailCode = 0;  /* Sub-code for BringNetUp failure */
 
 // MAC events enabled by the stack manager
 #define TCPIP_STACK_MAC_ALL_EVENTS          ((uint32_t)TCPIP_MAC_EV_RX_DONE | (uint32_t)TCPIP_MAC_EV_TX_DONE | (uint32_t)TCPIP_MAC_EV_RXTX_ERRORS)
@@ -73,6 +66,10 @@ int g_tcpipBringUpFailCode = 0;  /* Sub-code for BringNetUp failure */
 // there are active RX events that need processing
 // always subset of TCPIP_STACK_MAC_ALL_EVENTS
 #define TCPIP_STACK_MAC_ACTIVE_RX_EVENTS    ((uint32_t)TCPIP_MAC_EV_RX_DONE | (uint32_t)TCPIP_MAC_EV_RX_OVFLOW | (uint32_t)TCPIP_MAC_EV_RX_BUFNA)
+
+/* Debug: expose init failure codes to ethernet.c for /api/status diagnostics */
+int g_tcpipInitFailCode = 0;
+int g_tcpipBringUpFailCode = 0;  /* Sub-code for BringNetUp failure */
 
 
 // constant data
@@ -1228,8 +1225,8 @@ static bool F_TCPIP_DoInitialize(const TCPIP_STACK_INIT * init)
     }
 
 
-    SYS_ERROR_PRINT(SYS_ERROR_ERROR, TCPIP_STACK_HDR_MESSAGE "Initialization failed %d - Aborting! \r\n", initFail);
     g_tcpipInitFailCode = initFail;  /* Debug: expose failure code */
+    SYS_ERROR_PRINT(SYS_ERROR_ERROR, TCPIP_STACK_HDR_MESSAGE "Initialization failed %d - Aborting! \r\n", initFail);
     TCPIP_STACK_KillStack();
     return false;
 
@@ -1261,6 +1258,7 @@ static bool TCPIP_STACK_BringNetUp(TCPIP_STACK_MODULE_CTRL* stackCtrlData, const
     const TCPIP_MAC_OBJECT*  pMacObj;
 
     netUpFail = false;
+    g_tcpipBringUpFailCode = 0;
     pNetIf = stackCtrlData->pNetIf;
     // restore the dynamic interface data
     pNetIf->netIfIx = (uint16_t)stackCtrlData->netIx;
@@ -2030,7 +2028,6 @@ static bool F_TCPIPStackIsRunState(void)
             TCPIP_STACK_KillStack();
             tcpip_stack_status = SYS_STATUS_ERROR;
             SYS_ERROR_PRINT(SYS_ERROR_ERROR, TCPIP_STACK_HDR_MESSAGE "Initialization SYS TMR failed: %d - Aborting! \r\n", tmrStat);
-            Console_Println("[TCPIP] SYS TMR failed");
             return false;
         }
     }
@@ -2049,7 +2046,6 @@ static bool F_TCPIPStackIsRunState(void)
                 SYS_STATUS macStat = (*pNetIf->pMacObj->MAC_Status)(pNetIf->macObjHandle);
                 if(macStat < (SYS_STATUS)0)
                 {   // failed; kill the interface
-                    Console_Println("[TCPIP] MAC init failed");
                     TCPIP_STACK_BringNetDown(&tcpip_stack_ctrl_data, pNetIf, TCPIP_STACK_ACTION_IF_DOWN, TCPIP_MAC_POWER_DOWN);
                     pNetIf->Flags.bMacInitDone = 1;
                 }
@@ -2172,7 +2168,6 @@ static bool F_TCPIPStackIsRunState(void)
             }
             tcpip_stack_status = SYS_STATUS_ERROR;
             SYS_ERROR_PRINT(SYS_ERROR_ERROR, TCPIP_STACK_HDR_MESSAGE "Interface Initialization failed: 0x%x - Aborting! \r\n", ifUpMask);
-            Console_Println("[TCPIP] Interface init failed");
             return false;
         }
     }

@@ -6,7 +6,7 @@ Usage (from the repo root):
 
 Steps:
   1. xc32-objdump -h the application ELF to find every section whose LMA
-     falls inside the application region [0x9D002000, 0x9D03E000).
+     falls inside the application region [0x9D002000, 0x9D03F000).
   2. xc32-objcopy -O binary the ELF (xc32-objcopy ignores --remove-section,
      so the raw output spans app region -> config words, ~583 MB).
   3. Truncate to the application-region content length. Gaps are zero-fill,
@@ -32,7 +32,7 @@ OBJDUMP   = Path(r"C:/Program Files/Microchip/xc32/v5.10/bin/xc32-objdump.exe")
 OBJCOPY   = Path(r"C:/Program Files/Microchip/xc32/v5.10/bin/xc32-objcopy.exe")
 
 APP_BASE  = 0x9D002000
-APP_END   = 0x9D03E000   # exclusive
+APP_END   = 0x9D03F000   # exclusive
 
 
 def crc32(data: bytes) -> int:

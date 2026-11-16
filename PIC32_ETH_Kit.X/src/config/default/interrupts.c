@@ -70,7 +70,10 @@
 // *****************************************************************************
 void TIMER_2_Handler (void);
 void TIMER_3_Handler (void);
+void SPI_1_Handler (void);
 void UART_1_Handler (void);
+void I2C_1_Handler (void);
+void UART_2_Handler (void);
 void DMA_0_Handler (void);
 void DMA_1_Handler (void);
 void DMA_2_Handler (void);
@@ -100,49 +103,57 @@ void __attribute__((used)) TIMER_3_Handler (void)
     TIMER_3_InterruptHandler();
 }
 
+void __attribute__((used)) SPI_1_Handler (void)
+{
+    SPI_1_InterruptHandler();
+}
+
 void __attribute__((used)) UART_1_Handler (void)
 {
-    UART_1_InterruptHandler();
+    /* UART1 PLIB removed (unused) — vector kept as a no-op. */
+}
+
+void __attribute__((used)) I2C_1_Handler (void)
+{
+    I2C_1_InterruptHandler();
+}
+
+void __attribute__((used)) UART_2_Handler (void)
+{
+    UART_2_InterruptHandler();
 }
 
 void __attribute__((used)) DMA_0_Handler (void)
 {
-    DMA_0_InterruptHandler();
+    /* DMAC removed (unused) — vector kept as a no-op. */
 }
 
 void __attribute__((used)) DMA_1_Handler (void)
 {
-    DMA_1_InterruptHandler();
 }
 
 void __attribute__((used)) DMA_2_Handler (void)
 {
-    DMA_2_InterruptHandler();
 }
 
 void __attribute__((used)) DMA_3_Handler (void)
 {
-    DMA_3_InterruptHandler();
 }
 
 void __attribute__((used)) DMA_4_Handler (void)
 {
-    DMA_4_InterruptHandler();
 }
 
 void __attribute__((used)) DMA_5_Handler (void)
 {
-    DMA_5_InterruptHandler();
 }
 
 void __attribute__((used)) DMA_6_Handler (void)
 {
-    DMA_6_InterruptHandler();
 }
 
 void __attribute__((used)) DMA_7_Handler (void)
 {
-    DMA_7_InterruptHandler();
 }
 
 void __attribute__((used)) USB_1_Handler (void)

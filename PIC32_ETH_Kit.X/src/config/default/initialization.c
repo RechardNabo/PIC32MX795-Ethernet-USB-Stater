@@ -46,8 +46,6 @@
 #include "configuration.h"
 #include "definitions.h"
 #include "device.h"
-#include "usb_storage.h"
-#include <stdint.h>
 
 
 // ****************************************************************************
@@ -84,17 +82,13 @@
 #pragma config UPLLIDIV =   DIV_2
 
 /*** DEVCFG3 ***/
-/* The FMIIEN pragma is broken in XC32 v5.10 / PIC32MX_DFP 1.6.369 — it
-   only controls bit 0 (USERID) instead of bit 24 (FMIIEN).  We need
-   FMIIEN=0 (RMII mode) for the DP83848 PHY on the PIC32 Ethernet
-   Starter Kit.  Write the entire config word directly.
-   Bit layout: USERID[15:0], FSRSSEL[18:16], [23:19]=1,
-   FMIIEN[24]=0(RMII), FETHIO[25]=0(alternate — RB0-RB7 per board
-   schematic / plib_gpio.c pin map), FCANIO[26]=1,
-   [29:27]=1, FUSBIDIO[30]=1, FVBUSONIO[31]=1
-   => 0xFCFFFFFE (USERID=0xFFFE, FSRSSEL=7, FMIIEN=0, FETHIO=0, rest=1) */
-__attribute__((section(".config_BFC02FF0"), used))
-const uint32_t __DEVCFG3_manual = 0xFCFFFFFE;
+#pragma config FSRSSEL =    PRIORITY_7
+#pragma config FVBUSONIO =  ON
+#pragma config USERID =     0xffff
+#pragma config FUSBIDIO =   ON
+#pragma config FMIIEN =     ON
+#pragma config FETHIO =     OFF
+#pragma config FCANIO =     ON
 
 
 
@@ -161,21 +155,6 @@ const TCPIP_MODULE_MAC_PIC32INT_CONFIG tcpipMACPIC32INTInitData =
  
 static uint8_t __attribute__((aligned(512))) endPointTable1[DRV_USBFS_ENDPOINTS_NUMBER * 32];
 
-static void USBFS_PortPowerEnable(uint8_t port, bool control)
-{
-    (void)port;
-
-    /* FVBUSONIO=ON places RB5 under USB-module control; VBUSON drives the
-       board's Type-A port power switch. */
-    if (control)
-    {
-        PLIB_USB_OTG_VBusPowerOn(USB_ID_1);
-    }
-    else
-    {
-        PLIB_USB_OTG_VBusPowerOff(USB_ID_1);
-    }
-}
 
 static const DRV_USBFS_INIT drvUSBFSInit =
 {
@@ -185,7 +164,7 @@ static const DRV_USBFS_INIT drvUSBFSInit =
     /* Interrupt Source for USB module */
     .interruptSource = INT_SOURCE_USB,
     
-    /* The single USB controller operates as the Type-A mass-storage host. */
+    /* USB Controller to operate as USB Host */
     .operationMode = DRV_USBFS_OPMODE_HOST,
     
     .operationSpeed = USB_SPEED_FULL,
@@ -198,10 +177,7 @@ static const DRV_USBFS_INIT drvUSBFSInit =
  
     /* Identifies peripheral (PLIB-level) ID */
     .usbID = USB_ID_1,
-
-    .rootHubAvailableCurrent = 500U,
-    .portPowerEnable = USBFS_PortPowerEnable,
-    .portIndication = NULL,
+    
 
 };
 
@@ -389,6 +365,7 @@ const TCPIP_STACK_MODULE_CONFIG TCPIP_STACK_MODULE_CONFIG_TBL [] =
     {TCPIP_MODULE_ICMP,             0},                             // TCPIP_MODULE_ICMP
 
     {TCPIP_MODULE_ARP,              &tcpipARPInitData},             // TCPIP_MODULE_ARP
+    {TCPIP_MODULE_UDP,              &tcpipUDPInitData},             // TCPIP_MODULE_UDP
     {TCPIP_MODULE_TCP,              &tcpipTCPInitData},             // TCPIP_MODULE_TCP
     { TCPIP_MODULE_MANAGER,         &tcpipHeapConfig },             // TCPIP_MODULE_MANAGER
 
@@ -465,45 +442,36 @@ const DRV_ETHPHY_INIT tcpipPhyInitData_DP83848 =
 };
 
 
-/* USB MSC media is registered dynamically by the Harmony SCSI layer.
-   Keep the FS driver registration read-only; the application never writes
-   to a removable drive. Directory listing (openDir/readDir/closeDir) is
-   registered for the dashboard's USB Host tab file browser. */
-static const SYS_FS_FUNCTIONS FatFsReadOnlyFunctions =
-{
-    .mount       = FATFS_mount,
-    .unmount     = FATFS_unmount,
-    .open        = FATFS_open,
-    .read_t      = FATFS_read,
-    .close       = FATFS_close,
-    .seek        = FATFS_lseek,
-    .tell        = FATFS_tell,
-    .eof         = FATFS_eof,
-    .size        = FATFS_size,
-    .fstat       = FATFS_stat,
-    .chdrive     = FATFS_chdrive,
-    .openDir     = FATFS_opendir,
-    .readDir     = FATFS_readdir,
-    .closeDir    = FATFS_closedir
-};
+// <editor-fold defaultstate="collapsed" desc="File System Initialization Data">
 
-static const SYS_FS_REGISTRATION_TABLE sysFSInit[SYS_FS_MAX_FILE_SYSTEM_TYPE] =
-{
-    {
-        .nativeFileSystemType = FAT,
-        .nativeFileSystemFunctions = &FatFsReadOnlyFunctions
-    }
-};
 
 const SYS_FS_MEDIA_MOUNT_DATA sysfsMountTable[SYS_FS_VOLUME_NUMBER] =
 {
+    {NULL}
+};
+
+static const SYS_FS_FUNCTIONS FatFsFunctions =
+{
+    /* Flash budget: only the mount path is exercised. usb_storage.c talks to
+       FatFs directly (f_open/f_read/f_write/...), so every other vtable slot
+       is NULL — SYS_FS_* file APIs return NOT_SUPPORTED and --gc-sections
+       reclaims the FATFS_* wrappers plus their f_* dependencies. */
+    .mount             = FATFS_mount,
+    .unmount           = FATFS_unmount,
+    .chdrive           = FATFS_chdrive
+};
+
+
+
+
+static const SYS_FS_REGISTRATION_TABLE sysFSInit [ SYS_FS_MAX_FILE_SYSTEM_TYPE ] =
+{
     {
-        .mountName = USB_STORAGE_MOUNT_PATH,
-        .devName = USB_STORAGE_DEVICE_NAME,
-        .mediaType = SYS_FS_MEDIA_TYPE_MSD,
-        .fsType = FAT
+        .nativeFileSystemType = FAT,
+        .nativeFileSystemFunctions = &FatFsFunctions
     }
 };
+// </editor-fold>
 
 
 
@@ -515,47 +483,20 @@ const SYS_FS_MEDIA_MOUNT_DATA sysfsMountTable[SYS_FS_VOLUME_NUMBER] =
 // <editor-fold defaultstate="collapsed" desc="SYS_TIME Initialization Data">
 
 static const SYS_TIME_PLIB_INTERFACE sysTimePlibAPI = {
-    .timerCallbackSet = (SYS_TIME_PLIB_CALLBACK_REGISTER)TMR2_CallbackRegister,
-    .timerStart = (SYS_TIME_PLIB_START)TMR2_Start,
-    .timerStop = (SYS_TIME_PLIB_STOP)TMR2_Stop ,
-    .timerFrequencyGet = (SYS_TIME_PLIB_FREQUENCY_GET)TMR2_FrequencyGet,
-    .timerPeriodSet = (SYS_TIME_PLIB_PERIOD_SET)TMR2_PeriodSet,
+    .timerCallbackSet = (SYS_TIME_PLIB_CALLBACK_REGISTER)TMR1_CallbackRegister,
+    .timerStart = (SYS_TIME_PLIB_START)TMR1_Start,
+    .timerStop = (SYS_TIME_PLIB_STOP)TMR1_Stop ,
+    .timerFrequencyGet = (SYS_TIME_PLIB_FREQUENCY_GET)TMR1_FrequencyGet,
+    .timerPeriodSet = (SYS_TIME_PLIB_PERIOD_SET)TMR1_PeriodSet,
 };
 
 static const SYS_TIME_INIT sysTimeInitData =
 {
     .timePlib = &sysTimePlibAPI,
-    .hwTimerIntNum = 8,
+    .hwTimerIntNum = 4,
 };
 
 // </editor-fold>
-// <editor-fold defaultstate="collapsed" desc="SYS_CONSOLE Instance 0 Initialization Data">
-
-
-static const SYS_CONSOLE_UART_PLIB_INTERFACE sysConsole0UARTPlibAPI =
-{
-    .read_t = (SYS_CONSOLE_UART_PLIB_READ)UART1_Read,
-    .readCountGet = (SYS_CONSOLE_UART_PLIB_READ_COUNT_GET)UART1_ReadCountGet,
-    .readFreeBufferCountGet = (SYS_CONSOLE_UART_PLIB_READ_FREE_BUFFFER_COUNT_GET)UART1_ReadFreeBufferCountGet,
-    .write_t = (SYS_CONSOLE_UART_PLIB_WRITE)UART1_Write,
-    .writeCountGet = (SYS_CONSOLE_UART_PLIB_WRITE_COUNT_GET)UART1_WriteCountGet,
-    .writeFreeBufferCountGet = (SYS_CONSOLE_UART_PLIB_WRITE_FREE_BUFFER_COUNT_GET)UART1_WriteFreeBufferCountGet,
-};
-
-static const SYS_CONSOLE_UART_INIT_DATA sysConsole0UARTInitData =
-{
-    .uartPLIB = &sysConsole0UARTPlibAPI,
-};
-
-static const SYS_CONSOLE_INIT sysConsole0Init =
-{
-    .deviceInitData = (const void*)&sysConsole0UARTInitData,
-    .consDevDesc = &sysConsoleUARTDevDesc,
-    .deviceIndex = 0,
-};
-
-
-
 // </editor-fold>
 
 
@@ -610,17 +551,28 @@ void SYS_Initialize ( void* data )
 
 
 	BSP_Initialize();
-	UART1_Initialize();
+    ADC_Initialize();
 
-    /* TMR1 is configured by FreeRTOS port.c for the 1ms tick — do not
-       call TMR1_Initialize() here or it will conflict with the RTOS.
-       TMR2 is the SYS_TIME backend (1ms).
-       TMR3 is available for future use. */
+    /* UART1_Initialize() removed with SYS_CONSOLE — the UART1 PLIB was
+       only consumed by the console service (~1.6 KB of flash). */
+
+	UART2_Initialize();
+
     TMR2_Initialize();
 
     TMR3_Initialize();
 
-    DMAC_Initialize();
+    TMR1_Initialize();
+
+	SPI1_Initialize();
+
+    /* CAN1_Initialize() is called by CAN_Initialize() in can.c, which also
+       configures the RX/TX pins, registers callbacks and selects polling mode. */
+
+    /* DMAC_Initialize() removed: no consumer (USB host is PIO, no driver
+       uses SYS_DMA). Saves ~3 KB of PLIB + sys_dma. */
+    I2C1_Initialize();
+    RTCC_Initialize();
 
     /* MISRAC 2023 deviation block start */
     /* Following MISRA-C rules deviated in this block  */
@@ -640,31 +592,28 @@ void SYS_Initialize ( void* data )
     /* MISRAC 2012 deviation block end */
     /* MISRA C-2023 Rule 11.3, 11.8 deviated below. Deviation record ID -
      H3_MISRAC_2023_R_11_3_DR_1 & H3_MISRAC_2023_R_11_8_DR_1*/
-        sysObj.sysConsole0 = SYS_CONSOLE_Initialize(SYS_CONSOLE_INDEX_0, (SYS_MODULE_INIT *)&sysConsole0Init);
+        /* SYS_CONSOLE removed: nothing consumes the UART1 console service;
+           the RAM log mirror + TCP console cover observability. */
    /* MISRAC 2012 deviation block end */
 
+    /* Initialize the USB Host layer */
+    sysObj.usbHostObject0 = USB_HOST_Initialize (( SYS_MODULE_INIT *)& usbHostInitData );    
 
-    /* Initialize the filesystem before the host can register removable media. */
-    (void)SYS_FS_Initialize((const void *)sysFSInit);
-
-    /* Initialize the USB host controller before the Host Layer. */
-    sysObj.drvUSBFSObject = DRV_USBFS_Initialize(
-        DRV_USBFS_INDEX_0,
-        (SYS_MODULE_INIT *)&drvUSBFSInit);
-    sysObj.usbHostObject0 = USB_HOST_Initialize(
-        (const SYS_MODULE_INIT *)&usbHostInitData);
+    /* Initialize USB Driver */ 
+    sysObj.drvUSBFSObject = DRV_USBFS_Initialize(DRV_USBFS_INDEX_0, (SYS_MODULE_INIT *) &drvUSBFSInit);    
 
 
-   /* TCPIP Stack Initialization is deferred to Ethernet_Tasks() in
-      ethernet.c. The TCPIP stack init needs the MIIM driver task to be
-      running (to process PHY register reads/writes), but the MIIM task
-      is normally a FreeRTOS task. Since we run bare-metal, we must pump
-      the MIIM driver task BEFORE calling TCPIP_STACK_Init(). This is
-      done in Ethernet_Initialize() / Ethernet_Tasks(). */
-   sysObj.tcpip = SYS_MODULE_OBJ_INVALID;
+   /* TCPIP Stack Initialization */
+   sysObj.tcpip = TCPIP_STACK_Init();
+   SYS_ASSERT(sysObj.tcpip != SYS_MODULE_OBJ_INVALID, "TCPIP_STACK_Init Failed" );
 
 
-    CRYPT_WCCB_Initialize();
+    /* CRYPT_WCCB_Initialize() removed: the only consumer was TCP/IP TLS,
+       disabled via TCPIP_TCP_DISABLE_CRYPTO_USAGE. Dropping it lets
+       --gc-sections reclaim the entire wolfSSL chain (~30+ KB). */
+    /*** File System Service Initialization Code ***/
+    (void) SYS_FS_Initialize( (const void *) sysFSInit );
+
 
     /* MISRAC 2023 deviation block end */
     APP_Initialize();

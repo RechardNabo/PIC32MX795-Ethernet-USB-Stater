@@ -12,8 +12,8 @@
  *
  *   Program flash (512 KB):
  *     0x9D000000  bootloader code (8 KB)
- *     0x9D002000  application     (240 KB)  <- app linker script origin
- *     0x9D03E000  OTA staging     (260 KB)
+ *     0x9D002000  application     (244 KB)  <- app linker script origin
+ *     0x9D03F000  OTA staging     (252 KB)
  *     0x9D07F000  OTA flag page   (4 KB, accessed by pointer only)
  *
  * The bootloader's boot-flash crt0 runs its main() here; on completion it
