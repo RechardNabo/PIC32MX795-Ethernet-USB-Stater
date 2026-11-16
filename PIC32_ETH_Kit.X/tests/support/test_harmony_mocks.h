@@ -72,6 +72,17 @@ int      Mock_FatFsReaddirCalls(void);
 int      Mock_FatFsClosedirCalls(void);
 const char *Mock_FatFsLastOpenPath(void);
 const char *Mock_FatFsLastOpendirPath(void);
+void     Mock_FatFsSetFreeSpace(DWORD nclst, WORD csize, WORD ssize,
+                                DWORD nfatent, FRESULT result);
+int      Mock_FatFsGetfreeCalls(void);
+void     Mock_FatFsSetWriteResults(FRESULT openR, FRESULT writeR,
+                                   FRESULT unlinkR);
+uint32_t     Mock_FatFsWrittenSize(void);
+const uint8_t *Mock_FatFsWrittenData(void);
+const char   *Mock_FatFsWrittenPath(void);
+int           Mock_FatFsWriteCalls(void);
+int           Mock_FatFsUnlinkCalls(void);
+const char   *Mock_FatFsLastUnlinkPath(void);
 
 /* ---------------- USB host ---------------- */
 void Mock_UsbHostSetHandlersResult(USB_HOST_RESULT r1, USB_HOST_RESULT r2,
@@ -88,11 +99,15 @@ void     Mock_TcpSetConnected(bool connected);
 void     Mock_TcpSetTxRoom(uint32_t room);   /* PutIsReady bytes */
 void     Mock_TcpPushRx(const void *data, uint16_t len);
 uint16_t Mock_TcpTxLen(void);
+void     Mock_TcpTxReset(void);   /* clear captured TX between requests */
 const uint8_t *Mock_TcpTxData(void);
 int      Mock_TcpDisconnectCalls(void);
 int      Mock_TcpServerOpenCalls(void);
 uint16_t Mock_TcpLastPort(void);
 bool     Mock_TcpWasResetSeen(void);
+void     Mock_TcpClientSetOpenFail(bool fail);
+void     Mock_TcpClientSetConnectFail(bool fail);
+int      Mock_TcpClientOpenCalls(void);
 
 /* ---------------- Main_* accessors ---------------- */
 typedef struct
@@ -127,3 +142,24 @@ void Mock_EthernetSetIp(const char *ip);
 void Mock_ConsoleSetMirror(const char *text, size_t len);
 
 #endif /* TEST_HARMONY_MOCKS_H */
+
+/* ---------------- SYS_TIME ---------------- */
+void     Mock_SysTimeSetMs(uint32_t ms);
+
+/* ---------------- DNS client + RCON ---------------- */
+void     Mock_DnsSetResult(int state, uint8_t a, uint8_t b, uint8_t c, uint8_t d);
+int      Mock_DnsResolveCalls(void);
+int      Mock_DnsIsNameCalls(void);
+const char *Mock_DnsLastResolveName(void);
+void     Mock_RconSet(uint32_t cause);
+void     Mock_NetSetIp(uint32_t ip);
+
+/* ---------------- UDP socket ---------------- */
+void           Mock_UdpReset(void);
+void           Mock_UdpPushRx(const void *data, uint16_t len);
+uint16_t       Mock_UdpTxLen(void);
+const uint8_t *Mock_UdpTxData(void);
+int            Mock_UdpOpenCalls(void);
+int            Mock_UdpCloseCalls(void);
+uint16_t       Mock_UdpLastRemotePort(void);
+void           Mock_UdpLastRemoteIp(uint8_t ip[4]);

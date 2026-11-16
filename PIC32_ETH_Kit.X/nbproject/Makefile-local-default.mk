@@ -35,7 +35,3 @@ MP_AS_DIR="C:\Program Files\Microchip\xc32\v5.10\bin"
 MP_LD_DIR="C:\Program Files\Microchip\xc32\v5.10\bin"
 MP_AR_DIR="C:\Program Files\Microchip\xc32\v5.10\bin"
 DFP_DIR=C:/Users/rnabo/.mchp_packs/Microchip/PIC32MX_DFP/1.6.369
-
-# GCC 13 reports -Warray-bounds false positives on MCC-generated SFR pointer
-# arithmetic (e.g. plib_evic.c IECxSET indexing). Suppress for all C files.
-MP_EXTRA_CC_PRE=-Wno-array-bounds

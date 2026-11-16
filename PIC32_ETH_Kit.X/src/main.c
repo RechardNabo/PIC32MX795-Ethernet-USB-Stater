@@ -31,6 +31,12 @@
 #include "main.h"                       // Accessors for the web dashboard
 #include "dashboard.h"                  // Web IoT dashboard (Project 5)
 #include "usb_storage.h"
+#include "can.h"
+#include "modbus.h"
+#include "ntp.h"
+#include "tcp_console.h"
+#include "webhook.h"
+#include "settings.h"
 
 /* --------------------------------------------------------------------------
    LED Timer (TMR3) — Polling Mode
@@ -509,6 +515,16 @@ int main ( void )
 
     /* Initialize the web IoT dashboard (Project 5 — depends on Ethernet) */
     Dashboard_Initialize();
+
+    /* Persistent settings must load before Modbus/NTP read them. */
+    (void)SETTINGS_Load();
+
+    /* Feature modules: CAN1, Modbus TCP, SNTP, TCP console, webhook. */
+    CAN_Initialize();
+    Modbus_Init();
+    NTP_Initialize();
+    TcpConsole_Initialize();
+    Webhook_Initialize();
     Console_Println("[boot] dashboard init, entering loop");
 
     uint32_t speedMs   = g_speedTable[g_speedIndex];
@@ -548,6 +564,7 @@ int main ( void )
         USB_HOST_Tasks(sysObj.usbHostObject0);
         g_loopStage = 3U;
         USBStorage_Tasks();
+        CAN_Tasks();
 
         /* Start Ethernet after USB host startup has had a brief head start.
            Networking does not depend on an attached drive. */
@@ -557,6 +574,10 @@ int main ( void )
             Ethernet_Tasks();
             g_loopStage = 5U;
             Dashboard_Tasks();
+            Modbus_Tasks();
+            NTP_Tasks();
+            TcpConsole_Tasks();
+            Webhook_Tasks();
         }
         g_loopStage = 0U;
 

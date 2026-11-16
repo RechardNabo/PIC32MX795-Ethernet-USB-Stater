@@ -27,10 +27,11 @@
 /* Flash map - must match bootloader.ld (PIC32MX_Bootloader.X) */
 #define NVM_BL_BASE        0x9D000000UL   /* bootloader code, 8 KB    */
 #define NVM_BL_LENGTH      0x2000UL
-#define NVM_APP_BASE       0x9D002000UL   /* application, 240 KB      */
-#define NVM_APP_LENGTH     0x3C000UL
-#define NVM_STG_BASE       0x9D03E000UL   /* OTA staging, 260 KB      */
-#define NVM_STG_LENGTH     0x41000UL
+#define NVM_APP_BASE       0x9D002000UL   /* application, 244 KB      */
+#define NVM_APP_LENGTH     0x3D000UL
+#define NVM_STG_BASE       0x9D03F000UL   /* OTA staging, 252 KB      */
+#define NVM_STG_LENGTH     0x3F000UL       /* ends 0x9D07DFFF            */
+/* 0x9D07E000: reserved settings page (settings.c) — outside staging.  */
 #define NVM_FLAG_PAGE      0x9D07F000UL   /* OTA flag page, 4 KB      */
 
 #define NVM_PAGE_SIZE      4096UL

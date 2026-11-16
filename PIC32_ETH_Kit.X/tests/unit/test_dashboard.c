@@ -15,6 +15,13 @@
 #include "dashboard.h"
 #include "usb_storage.h"
 #include "nvm_flash.h"
+#include "can.h"
+#include "modbus.h"
+#include "console.h"
+#include "ntp.h"
+#include "settings.h"
+#include "webhook.h"
+#include "peripheral/can/plib_can1.h"
 #include "test_harmony_mocks.h"
 
 /* ------------------------------------------------------------------ */
@@ -26,6 +33,10 @@ void setUp(void)
     Mock_Reset();
     Mock_TcpReset();
     USBStorage_TestReset();   /* usb_storage statics persist across tests */
+    NTP_TestReset();         /* ntp statics persist across tests */
+    SETTINGS_TestReset();    /* settings statics persist across tests */
+    Webhook_TestReset();     /* webhook FSM statics persist across tests */
+    Modbus_Init();           /* picks up default node id */
     Dashboard_Initialize();
     Dashboard_Tasks();          /* opens the listening socket */
 }
@@ -126,8 +137,11 @@ void test_dashboard_root_serves_html_shell(void)
     const char *body = HttpBody(Mock_TcpTxData(), tx);
 
     TEST_ASSERT_NOT_NULL(body);
-    TEST_ASSERT_NOT_NULL(strstr(body, "</html>"));
-    TEST_ASSERT_NOT_NULL(strstr(body, "usbStorage"));   /* USB Host tab */
+    /* Shell is served gzip-compressed (dashboard.html -> dash_shell_gz.h). */
+    TEST_ASSERT_NOT_NULL(strstr((const char *)Mock_TcpTxData(),
+                                "Content-Encoding: gzip"));
+    TEST_ASSERT_EQUAL_HEX8(0x1f, (uint8_t)body[0]);
+    TEST_ASSERT_EQUAL_HEX8(0x8b, (uint8_t)body[1]);
     TEST_ASSERT_GREATER_THAN(5000U, tx);
 }
 
@@ -135,7 +149,11 @@ void test_dashboard_unknown_route_serves_shell(void)
 {
     size_t tx = HttpRequest("GET /no/such/page HTTP/1.1\r\n\r\n");
     const char *body = HttpBody(Mock_TcpTxData(), tx);
-    TEST_ASSERT_NOT_NULL(strstr(body, "</html>"));
+    /* Gzipped shell: body begins with the gzip magic 1f 8b. */
+    TEST_ASSERT_NOT_NULL(body);
+    TEST_ASSERT_EQUAL_HEX8(0x1f, (uint8_t)body[0]);
+    TEST_ASSERT_EQUAL_HEX8(0x8b, (uint8_t)body[1]);
+    (void)tx;
 }
 
 /* ------------------------------------------------------------------ */
@@ -204,7 +222,8 @@ void test_dashboard_api_network_link_down(void)
 void test_dashboard_api_status_streams_escaped_console(void)
 {
     static const char mirror[] = "alpha\nbeta\"q\" \\ end";
-    Mock_ConsoleSetMirror(mirror, sizeof(mirror) - 1U);
+    Console_TestReset();
+    Console_Print(mirror);
     size_t tx = HttpRequest("GET /api/status HTTP/1.1\r\n\r\n");
     const char *body = HttpBody(Mock_TcpTxData(), tx);
 
@@ -336,20 +355,6 @@ void test_dashboard_api_usbfile_returns_hex_preview(void)
     TEST_ASSERT_TRUE(JsonSane(body));
 }
 
-void test_dashboard_api_usbdebug_returns_probe_json(void)
-{
-    MountUsbDrive();
-    Mock_MediaSetGeometry(512U, 15633408U, true);
-    Mock_DiskSetSectorCount(15633408U);
-
-    size_t tx = HttpRequest("GET /api/usbdebug?stage=0 HTTP/1.1\r\n\r\n");
-    const char *body = HttpBody(Mock_TcpTxData(), tx);
-
-    TEST_ASSERT_NOT_NULL(strstr(body, "\"stage\":0"));
-    TEST_ASSERT_NOT_NULL(strstr(body, "\"capacityKB\":7816704"));
-    TEST_ASSERT_TRUE(JsonSane(body));
-}
-
 /* ------------------------------------------------------------------ */
 /* OTA firmware upload                                                 */
 /* ------------------------------------------------------------------ */
@@ -394,3 +399,415 @@ void test_dashboard_ota_upload_stages_image_and_acks(void)
     TEST_ASSERT_EQUAL(resetsBefore + 1, Mock_MainRequestResetCalls());
     TEST_ASSERT_TRUE(JsonSane(body));
 }
+
+/* ------------------------------------------------------------------ */
+/* CAN endpoints                                                       */
+/* ------------------------------------------------------------------ */
+
+void test_dashboard_api_canstatus_returns_valid_json(void)
+{
+    size_t tx = HttpRequest("GET /api/canstatus HTTP/1.1\r\n\r\n");
+    const char *body = HttpBody(Mock_TcpTxData(), tx);
+
+    TEST_ASSERT_NOT_NULL(body);
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"state\":\"ok\""));
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"node\":1"));
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"baud\":500000"));
+    TEST_ASSERT_TRUE(JsonSane(body));
+}
+
+void test_dashboard_api_canrx_drains_frames(void)
+{
+    uint8_t d1[2] = {0xDE, 0xAD};
+    uint8_t d2[3] = {0x01, 0x02, 0x03};
+    CAN_Initialize();
+    Mock_Can1InjectRx(0x18FF0001, 2, d1);
+    Mock_Can1InjectRx(0x0801FF20, 3, d2);
+
+    size_t tx = HttpRequest("GET /api/canrx HTTP/1.1\r\n\r\n");
+    const char *body = HttpBody(Mock_TcpTxData(), tx);
+
+    TEST_ASSERT_NOT_NULL(body);
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"count\":2"));
+    TEST_ASSERT_NOT_NULL(strstr(body, "0x18FF0001"));
+    TEST_ASSERT_NOT_NULL(strstr(body, "dead"));
+    TEST_ASSERT_NOT_NULL(strstr(body, "010203"));
+    TEST_ASSERT_TRUE(JsonSane(body));
+
+    /* Ring drained — second poll reports zero pending. */
+    Reconnect();
+    tx = HttpRequest("GET /api/canrx HTTP/1.1\r\n\r\n");
+    body = HttpBody(Mock_TcpTxData(), tx);
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"count\":0"));
+}
+
+void test_dashboard_api_cantx_sends_frame(void)
+{
+    uint32_t txBefore = Mock_Can1TxCount();
+    size_t tx = HttpRequest(
+        "GET /api/cantx?id=0x18FF0001&data=DEADBEEF&ext=1 HTTP/1.1\r\n\r\n");
+    const char *body = HttpBody(Mock_TcpTxData(), tx);
+
+    TEST_ASSERT_NOT_NULL(body);
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"ok\":true"));
+    TEST_ASSERT_EQUAL_UINT32(txBefore + 1, Mock_Can1TxCount());
+    TEST_ASSERT_TRUE(JsonSane(body));
+}
+
+void test_dashboard_api_cantx_rejects_short_id_for_extended(void)
+{
+    /* ext=1 with id <= 0x7FF is rejected by CAN_Send's guard. */
+    uint32_t txBefore = Mock_Can1TxCount();
+    size_t tx = HttpRequest(
+        "GET /api/cantx?id=0x123&data=AA&ext=1 HTTP/1.1\r\n\r\n");
+    const char *body = HttpBody(Mock_TcpTxData(), tx);
+
+    TEST_ASSERT_NOT_NULL(body);
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"ok\":false"));
+    TEST_ASSERT_EQUAL_UINT32(txBefore, Mock_Can1TxCount());
+}
+
+void test_dashboard_api_canflush_empties_ring(void)
+{
+    uint8_t d[1] = {0x5A};
+    CAN_Initialize();
+    Mock_Can1InjectRx(0x123, 1, d);
+
+    size_t tx = HttpRequest("GET /api/canflush HTTP/1.1\r\n\r\n");
+    const char *body = HttpBody(Mock_TcpTxData(), tx);
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"ok\":true"));
+
+    Reconnect();
+    tx = HttpRequest("GET /api/canrx HTTP/1.1\r\n\r\n");
+    body = HttpBody(Mock_TcpTxData(), tx);
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"count\":0"));
+}
+
+/* ------------------------------------------------------------------ */
+/* /api/version, /api/dns, usbstatus free space                       */
+/* ------------------------------------------------------------------ */
+
+void test_dashboard_api_version_returns_fw_and_reset(void)
+{
+    Mock_RconSet(0x00000012u);   /* POR | WDTO */
+
+    size_t tx = HttpRequest("GET /api/version HTTP/1.1\r\n\r\n");
+    const char *body = HttpBody(Mock_TcpTxData(), tx);
+
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"ok\":true"));
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"fw\":\"1.4.0-can\""));
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"mcu\":\"PIC32MX795F512L\""));
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"reset\":\"0x00000012\""));
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"reason\":\"watchdog\""));
+    TEST_ASSERT_TRUE(JsonSane(body));
+}
+
+void test_dashboard_api_dns_bad_name_rejected(void)
+{
+    size_t tx = HttpRequest("GET /api/dns?name=bad!name HTTP/1.1\r\n\r\n");
+    const char *body = HttpBody(Mock_TcpTxData(), tx);
+
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"ok\":false"));
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"err\":\"bad-name\""));
+    TEST_ASSERT_EQUAL(0, Mock_DnsResolveCalls());
+}
+
+void test_dashboard_api_dns_reports_unavailable(void)
+{
+    /* DNS client module is disabled for flash budget: the endpoint validates
+       the name then reports "unavailable" without touching the DNS client. */
+    size_t tx = HttpRequest("GET /api/dns?name=example.com HTTP/1.1\r\n\r\n");
+    const char *body = HttpBody(Mock_TcpTxData(), tx);
+
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"ok\":false"));
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"state\":\"unavailable\""));
+    TEST_ASSERT_EQUAL(0, Mock_DnsResolveCalls());
+    TEST_ASSERT_TRUE(JsonSane(body));
+}
+
+void test_dashboard_api_usbstatus_includes_free_space(void)
+{
+    MountUsbDrive();
+    Mock_DiskSetSectorCount(15633408U);
+    Mock_FatFsSetFreeSpace(3900000U, 64U, 512U, 3900002U, FR_OK);
+
+    size_t tx = HttpRequest("GET /api/usbstatus HTTP/1.1\r\n\r\n");
+    const char *body = HttpBody(Mock_TcpTxData(), tx);
+
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"freeKB\":124800000"));
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"freePct\":100"));
+    TEST_ASSERT_TRUE(JsonSane(body));
+}
+
+/* ------------------------------------------------------------------ */
+/* USB file upload + delete                                            */
+/* ------------------------------------------------------------------ */
+
+void test_dashboard_usbupload_streams_body_to_fatfs(void)
+{
+    MountUsbDrive();
+    static const char payload[] = "hello stick";
+    char req[256];
+    int  len = snprintf(req, sizeof(req),
+        "POST /api/usbupload/%u?path=notes/hello.txt HTTP/1.1\r\n"
+        "Content-Length: %u\r\n\r\n%s",
+        (unsigned)(sizeof(payload) - 1U),
+        (unsigned)(sizeof(payload) - 1U), payload);
+
+    size_t tx = HttpRequestBuf(req, (size_t)len);
+    const char *body = HttpBody(Mock_TcpTxData(), tx);
+
+    /* Body bytes landed in the mock FAT write session, byte-identical. */
+    TEST_ASSERT_EQUAL_UINT32(sizeof(payload) - 1U, Mock_FatFsWrittenSize());
+    TEST_ASSERT_EQUAL_MEMORY(payload, Mock_FatFsWrittenData(),
+                             sizeof(payload) - 1U);
+    TEST_ASSERT_EQUAL_STRING("0:/notes/hello.txt", Mock_FatFsWrittenPath());
+
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"ok\":true"));
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"size\":11"));
+    TEST_ASSERT_TRUE(JsonSane(body));
+}
+
+void test_dashboard_usbupload_split_across_rx_bursts(void)
+{
+    MountUsbDrive();
+    static const char part1[] =
+        "POST /api/usbupload/10?path=split.bin HTTP/1.1\r\n"
+        "Content-Length: 10\r\n\r\n";
+    static const char part2[] = "0123456789";
+
+    /* Headers first — pump until the state machine parks in BODY. */
+    Mock_TcpPushRx(part1, (uint16_t)(sizeof(part1) - 1U));
+    for (int i = 0; i < 20; i++) { Dashboard_Tasks(); }
+
+    /* Then the body in a second burst. */
+    int dc = Mock_TcpDisconnectCalls();
+    Mock_TcpPushRx(part2, (uint16_t)(sizeof(part2) - 1U));
+    for (int i = 0; i < 500; i++)
+    {
+        Dashboard_Tasks();
+        if (Mock_TcpDisconnectCalls() > dc) { break; }
+    }
+
+    TEST_ASSERT_EQUAL_UINT32(10U, Mock_FatFsWrittenSize());
+    TEST_ASSERT_EQUAL_MEMORY(part2, Mock_FatFsWrittenData(), 10U);
+    const char *body = HttpBody(Mock_TcpTxData(), Mock_TcpTxLen());
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"ok\":true"));
+}
+
+void test_dashboard_usbupload_unmounted_fails_fast(void)
+{
+    /* No MountUsbDrive — WriteBegin fails, error JSON, no file written. */
+    char req[160];
+    int  len = snprintf(req, sizeof(req),
+        "POST /api/usbupload/4?path=x.bin HTTP/1.1\r\n\r\nABCD");
+
+    size_t tx = HttpRequestBuf(req, (size_t)len);
+    const char *body = HttpBody(Mock_TcpTxData(), tx);
+
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"ok\":false"));
+    TEST_ASSERT_TRUE(JsonSane(body));
+    TEST_ASSERT_EQUAL(0, Mock_FatFsWriteCalls());
+}
+
+void test_dashboard_usbupload_rejects_traversal_path(void)
+{
+    MountUsbDrive();
+    char req[192];
+    int  len = snprintf(req, sizeof(req),
+        "POST /api/usbupload/4?path=..%%2F..%%2Fevil.bin HTTP/1.1\r\n\r\nABCD");
+
+    size_t tx = HttpRequestBuf(req, (size_t)len);
+    const char *body = HttpBody(Mock_TcpTxData(), tx);
+
+    /* Path decodes to ../../evil.bin -> PathIsSafe rejects -> error JSON,
+       and no FAT write session is opened. */
+    TEST_ASSERT_EQUAL(0, Mock_FatFsWriteCalls());
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"ok\":false"));
+    TEST_ASSERT_TRUE(JsonSane(body));
+}
+
+void test_dashboard_usbdelete_removes_file(void)
+{
+    MountUsbDrive();
+    size_t tx = HttpRequest(
+        "GET /api/usbdelete?path=old/report.csv HTTP/1.1\r\n\r\n");
+    const char *body = HttpBody(Mock_TcpTxData(), tx);
+
+    TEST_ASSERT_EQUAL(1, Mock_FatFsUnlinkCalls());
+    TEST_ASSERT_EQUAL_STRING("0:/old/report.csv", Mock_FatFsLastUnlinkPath());
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"ok\":true"));
+    TEST_ASSERT_TRUE(JsonSane(body));
+}
+
+void test_dashboard_usbdelete_unmounted_fails(void)
+{
+    size_t tx = HttpRequest(
+        "GET /api/usbdelete?path=x.txt HTTP/1.1\r\n\r\n");
+    const char *body = HttpBody(Mock_TcpTxData(), tx);
+
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"ok\":false"));
+    TEST_ASSERT_EQUAL(0, Mock_FatFsUnlinkCalls());
+    TEST_ASSERT_TRUE(JsonSane(body));
+}
+
+/* ------------------------------------------------------------------ */
+/* NTP endpoint                                                        */
+/* ------------------------------------------------------------------ */
+
+void test_dashboard_api_ntp_status_json(void)
+{
+    size_t tx = HttpRequest("GET /api/ntp HTTP/1.1\r\n\r\n");
+    const char *body = HttpBody(Mock_TcpTxData(), tx);
+
+    TEST_ASSERT_NOT_NULL(body);
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"ok\":true"));
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"synced\":0"));
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"server\":\"129.6.15.28\""));
+    TEST_ASSERT_TRUE(JsonSane(body));
+}
+
+void test_dashboard_api_ntp_sets_server(void)
+{
+    size_t tx = HttpRequest("GET /api/ntp?server=8.8.8.8 HTTP/1.1\r\n\r\n");
+    const char *body = HttpBody(Mock_TcpTxData(), tx);
+
+    TEST_ASSERT_NOT_NULL(body);
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"server\":\"8.8.8.8\""));
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"serverSet\":true"));
+    TEST_ASSERT_TRUE(JsonSane(body));
+}
+
+void test_dashboard_api_ntp_rejects_bad_server(void)
+{
+    size_t tx = HttpRequest("GET /api/ntp?server=999.1.1.1 HTTP/1.1\r\n\r\n");
+    const char *body = HttpBody(Mock_TcpTxData(), tx);
+
+    TEST_ASSERT_NOT_NULL(body);
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"server\":\"129.6.15.28\""));
+    TEST_ASSERT_TRUE(JsonSane(body));
+}
+
+void test_dashboard_api_ntp_sync_flag(void)
+{
+    size_t tx = HttpRequest("GET /api/ntp?sync=1 HTTP/1.1\r\n\r\n");
+    const char *body = HttpBody(Mock_TcpTxData(), tx);
+
+    TEST_ASSERT_NOT_NULL(body);
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"syncRequested\":true"));
+    TEST_ASSERT_TRUE(JsonSane(body));
+}
+
+/* ------------------------------------------------------------------ */
+/* Settings + auth gate (#8/#9)                                        */
+/* ------------------------------------------------------------------ */
+
+void test_dashboard_api_settings_status_json(void)
+{
+    size_t tx = HttpRequest("GET /api/settings HTTP/1.1\r\n\r\n");
+    const char *body = HttpBody(Mock_TcpTxData(), tx);
+
+    TEST_ASSERT_NOT_NULL(body);
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"ok\":true"));
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"node\":1"));
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"auth\":false"));
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"saved\":true"));
+    TEST_ASSERT_TRUE(JsonSane(body));
+}
+
+void test_dashboard_api_settings_sets_node(void)
+{
+    size_t tx = HttpRequest("GET /api/settings?node=7 HTTP/1.1\r\n\r\n");
+    const char *body = HttpBody(Mock_TcpTxData(), tx);
+
+    TEST_ASSERT_NOT_NULL(body);
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"node\":7"));
+    TEST_ASSERT_EQUAL_UINT16(7, Modbus_NodeIdGet());
+    TEST_ASSERT_TRUE(JsonSane(body));
+}
+
+void test_dashboard_api_settings_rejects_bad_node(void)
+{
+    size_t tx = HttpRequest("GET /api/settings?node=300 HTTP/1.1\r\n\r\n");
+    const char *body = HttpBody(Mock_TcpTxData(), tx);
+
+    TEST_ASSERT_NOT_NULL(body);
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"ok\":false"));
+    TEST_ASSERT_EQUAL_UINT16(1, Modbus_NodeIdGet());
+    TEST_ASSERT_TRUE(JsonSane(body));
+}
+
+void test_dashboard_auth_gate_blocks_api_when_enabled(void)
+{
+    /* Enable auth via the exempt settings route. */
+    (void)HttpRequest("GET /api/settings?auth=1 HTTP/1.1\r\n\r\n");
+    Mock_TcpTxReset();
+    Mock_TcpSetConnected(true);   /* mock doesn't auto re-accept */
+
+    /* Ungated request must now get a 401. */
+    size_t tx = HttpRequest("GET /api/status HTTP/1.1\r\n\r\n");
+    const char *raw = (const char *)Mock_TcpTxData();
+    TEST_ASSERT_NOT_NULL(strstr(raw, "401 Unauthorized"));
+    TEST_ASSERT_NOT_NULL(strstr(raw, "\"err\":\"auth\""));
+    (void)tx;
+}
+
+void test_dashboard_auth_gate_allows_key_and_settings(void)
+{
+    (void)HttpRequest("GET /api/settings?auth=1 HTTP/1.1\r\n\r\n");
+    Mock_TcpTxReset();
+    Mock_TcpSetConnected(true);
+
+    /* Correct key passes. */
+    size_t tx = HttpRequest("GET /api/leds?key=pic32 HTTP/1.1\r\n\r\n");
+    const char *body = HttpBody(Mock_TcpTxData(), tx);
+    TEST_ASSERT_NOT_NULL(body);
+    TEST_ASSERT_NULL(strstr((const char *)Mock_TcpTxData(), "401 Unauthorized"));
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"mode\""));
+
+    /* Settings route stays reachable without a key (can disable auth). */
+    Mock_TcpTxReset();
+    Mock_TcpSetConnected(true);
+    tx = HttpRequest("GET /api/settings HTTP/1.1\r\n\r\n");
+    body = HttpBody(Mock_TcpTxData(), tx);
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"auth\":true"));
+
+    /* Disable again; API open. */
+    Mock_TcpTxReset();
+    Mock_TcpSetConnected(true);
+    (void)HttpRequest("GET /api/settings?auth=0 HTTP/1.1\r\n\r\n");
+    Mock_TcpTxReset();
+    Mock_TcpSetConnected(true);
+    tx = HttpRequest("GET /api/leds HTTP/1.1\r\n\r\n");
+    body = HttpBody(Mock_TcpTxData(), tx);
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"mode\""));
+}
+
+/* ------------------------------------------------------------------ */
+/* Webhook endpoint (#10)                                              */
+/* ------------------------------------------------------------------ */
+
+void test_dashboard_api_webhook_status_json(void)
+{
+    size_t tx = HttpRequest("GET /api/webhook HTTP/1.1\r\n\r\n");
+    const char *body = HttpBody(Mock_TcpTxData(), tx);
+
+    TEST_ASSERT_NOT_NULL(body);
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"state\":\"idle\""));
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"sent\":0"));
+    TEST_ASSERT_TRUE(JsonSane(body));
+}
+
+void test_dashboard_api_webhook_send_queues(void)
+{
+    size_t tx = HttpRequest(
+        "GET /api/webhook?ip=192.168.1.10&port=8080&path=/hook HTTP/1.1\r\n\r\n");
+    const char *body = HttpBody(Mock_TcpTxData(), tx);
+
+    TEST_ASSERT_NOT_NULL(body);
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"ok\":true"));
+    /* State advanced past idle (connect/send/drain/done). */
+    TEST_ASSERT_NOT_NULL(strstr(body, "\"state\":\"connect\""));
+    TEST_ASSERT_TRUE(JsonSane(body));
+}
+

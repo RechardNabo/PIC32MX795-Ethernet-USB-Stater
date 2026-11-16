@@ -19,6 +19,7 @@
   :source: []          # explicit files only — see :files::source
   :include:
     - tests/unit/support   # stub Harmony/PIC32 headers — MUST precede src
+    - tests/unit/support/peripheral/can  # plib_can1.h stub (flat include)
     - src                  # project headers (usb_storage.h, main.h, ...)
     - tests/support        # test_harmony_mocks.h
   :support:
@@ -41,7 +42,20 @@
     - src/usb_storage.c
     - src/dashboard.c
     - src/nvm_flash.c
+    - src/can.c
+    - src/modbus.c
+    - src/console.c
+    - src/tcp_console.c
+    - src/ntp.c
+    - src/settings.c
+    - src/webhook.c
   :test:
     - tests/unit/test_nvm_flash.c
     - tests/unit/test_usb_storage.c
     - tests/unit/test_dashboard.c
+    - tests/unit/test_can.c
+    - tests/unit/test_modbus.c
+    - tests/unit/test_tcp_console.c
+    - tests/unit/test_ntp.c
+    - tests/unit/test_settings.c
+    - tests/unit/test_webhook.c

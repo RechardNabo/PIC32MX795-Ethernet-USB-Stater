@@ -9,6 +9,11 @@
 #define USB_STORAGE_MOUNT_PATH  "/mnt/usb"
 #define USB_STORAGE_PATH_MAX    96U
 
+/* Largest single streamed upload accepted by the dashboard endpoint.
+   Bodies stream straight to the FAT file, so RAM cost is flat; the cap
+   only guards against absurd declared sizes tying up the HTTP session. */
+#define USB_STORAGE_UPLOAD_MAX  (64U * 1024U * 1024U)
+
 typedef enum
 {
     USB_STORAGE_STATUS_STARTING = 0,
@@ -55,9 +60,19 @@ int USBStorage_LastDirError(void);
 /* FRESULT code from the last file open/read (-1 = none recorded). */
 int USBStorage_LastFileError(void);
 
-/* Debug probe: exercises one FatFs step per stage (0=geometry, 1=opendir,
-   2=readdir) and returns a JSON fragment in jsonOut. 0 ok, -1 not mounted. */
-int USBStorage_DebugProbe(int stage, char *jsonOut, size_t jsonSize);
+/* Free/total space in KiB from FatFs FSInfo (f_getfree). False when the
+   volume is not mounted or the FS geometry is unusable. */
+bool USBStorage_GetFreeSpaceKB(uint32_t *freeKB, uint32_t *totalKB);
+
+/* Streaming write session (single active writer; the HTTP upload path
+   feeds it chunk-by-chunk so file size never touches RAM). */
+bool USBStorage_WriteBegin(const char *relativePath);
+bool USBStorage_WriteAppend(const void *data, size_t size);
+bool USBStorage_WriteEnd(void);
+
+/* Deletes a file (not a directory) relative to the volume root. */
+bool USBStorage_DeleteFile(const char *relativePath);
+
 
 #ifdef UNIT_TEST_HOST
 /* Host-test builds only: reset module state between unit tests. */

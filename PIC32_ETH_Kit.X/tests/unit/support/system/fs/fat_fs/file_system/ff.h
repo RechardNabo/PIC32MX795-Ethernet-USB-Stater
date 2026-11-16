@@ -46,13 +46,25 @@ typedef enum
     FR_INVALID_PARAMETER
 } FRESULT;
 
-#define FA_READ  0x01U
-#define AM_DIR   0x10U
+#define FA_READ          0x01U
+#define FA_WRITE         0x02U
+#define FA_CREATE_ALWAYS 0x08U
+#define AM_DIR           0x10U
 
 /* Opaque-but-complete objects: sizes are arbitrary on host; the mock
    layer treats them as tokens. */
 typedef struct { uint32_t tag; uint8_t pad[64]; } FIL;
 typedef struct { uint32_t tag; uint8_t pad[64]; } DIR;
+
+/* FATFS: only the fields usb_storage.c's free-space query reads are
+   modelled; the rest is padding (the mock fills what it needs). */
+typedef struct
+{
+    DWORD  n_fatent;   /* clusters + 2 */
+    WORD   csize;      /* cluster size [sectors] */
+    WORD   ssize;      /* sector size [bytes] */
+    BYTE   pad[116];
+} FATFS;
 
 typedef struct
 {
@@ -63,10 +75,13 @@ typedef struct
 
 FRESULT f_open (FIL *fp, const TCHAR *path, BYTE mode);
 FRESULT f_read (FIL *fp, void *buff, UINT btr, UINT *br);
+FRESULT f_write(FIL *fp, const void *buff, UINT btw, UINT *bw);
 FRESULT f_close(FIL *fp);
+FRESULT f_unlink(const TCHAR *path);
 FRESULT f_opendir (DIR *dp, const TCHAR *path);
 FRESULT f_readdir(DIR *dp, FILINFO *fno);
 FRESULT f_closedir(DIR *dp);
+FRESULT f_getfree (const TCHAR *path, DWORD *nclst, FATFS **fatfs);
 
 #ifdef __cplusplus
 }

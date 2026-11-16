@@ -209,6 +209,34 @@ static int           mock_closedirCalls;
 static char          mock_lastOpenPath[160];
 static char          mock_lastOpendirPath[160];
 
+/* Write/delete session model: f_open(FA_WRITE) starts a capture buffer,
+   f_write appends, f_close seals it. f_unlink just records the path. */
+#define MOCK_MAX_WRITE_BYTES 8192
+static uint8_t  mock_writeBuf[MOCK_MAX_WRITE_BYTES];
+static uint32_t mock_writeLen;
+static bool     mock_writeActive;
+static char     mock_writePath[160];
+static FRESULT  mock_writeOpenResult = FR_OK;
+static FRESULT  mock_writeResult      = FR_OK;
+static FRESULT  mock_unlinkResult     = FR_OK;
+static int      mock_writeCalls;
+static int      mock_unlinkCalls;
+static char     mock_lastUnlinkPath[160];
+
+void Mock_FatFsSetWriteResults(FRESULT openR, FRESULT writeR, FRESULT unlinkR)
+{
+    mock_writeOpenResult = openR;
+    mock_writeResult     = writeR;
+    mock_unlinkResult    = unlinkR;
+}
+
+uint32_t     Mock_FatFsWrittenSize(void)          { return mock_writeLen; }
+const uint8_t *Mock_FatFsWrittenData(void)        { return mock_writeBuf; }
+const char   *Mock_FatFsWrittenPath(void)         { return mock_writePath; }
+int           Mock_FatFsWriteCalls(void)          { return mock_writeCalls; }
+int           Mock_FatFsUnlinkCalls(void)         { return mock_unlinkCalls; }
+const char   *Mock_FatFsLastUnlinkPath(void)      { return mock_lastUnlinkPath; }
+
 void Mock_FatFsResetDir(const MockDirEntry *entries, int count)
 {
     mock_dirCount = (count > MOCK_MAX_DIR_ENTRIES) ? MOCK_MAX_DIR_ENTRIES : count;
@@ -246,9 +274,19 @@ const char *Mock_FatFsLastOpendirPath(void) { return mock_lastOpendirPath; }
 FRESULT f_open(FIL *fp, const TCHAR *path, BYTE mode)
 {
     (void)fp;
-    (void)mode;
     mock_openCalls++;
     snprintf(mock_lastOpenPath, sizeof(mock_lastOpenPath), "%s", path);
+    if ((mode & FA_WRITE) != 0U)
+    {
+        mock_writeActive = false;
+        mock_writeLen    = 0U;
+        if (mock_writeOpenResult == FR_OK)
+        {
+            mock_writeActive = true;
+            snprintf(mock_writePath, sizeof(mock_writePath), "%s", path);
+        }
+        return mock_writeOpenResult;
+    }
     return mock_openResult;
 }
 
@@ -274,10 +312,51 @@ FRESULT f_read(FIL *fp, void *buff, UINT btr, UINT *br)
     return FR_OK;
 }
 
+FRESULT f_write(FIL *fp, const void *buff, UINT btw, UINT *bw)
+{
+    (void)fp;
+    mock_writeCalls++;
+    if (mock_writeResult != FR_OK)
+    {
+        if (bw != NULL) { *bw = 0U; }
+        return mock_writeResult;
+    }
+    if (!mock_writeActive)
+    {
+        if (bw != NULL) { *bw = 0U; }
+        return FR_NOT_READY;
+    }
+    {
+        UINT room = (UINT)(MOCK_MAX_WRITE_BYTES - mock_writeLen);
+        UINT n    = (btw < room) ? btw : room;
+        if ((buff != NULL) && (n > 0U))
+        {
+            memcpy(mock_writeBuf + mock_writeLen, buff, n);
+            mock_writeLen += n;
+        }
+        if (bw != NULL)
+        {
+            *bw = n;
+        }
+        /* Short write when the mock buffer fills — exercises the
+           partial-write error path in USBStorage_WriteAppend. */
+        return (n == btw) ? FR_OK : FR_DISK_ERR;
+    }
+}
+
+FRESULT f_unlink(const TCHAR *path)
+{
+    mock_unlinkCalls++;
+    snprintf(mock_lastUnlinkPath, sizeof(mock_lastUnlinkPath), "%s",
+             (path != NULL) ? path : "");
+    return mock_unlinkResult;
+}
+
 FRESULT f_close(FIL *fp)
 {
     (void)fp;
     mock_closeCalls++;
+    mock_writeActive = false;
     return FR_OK;
 }
 
@@ -321,6 +400,43 @@ FRESULT f_closedir(DIR *dp)
 {
     (void)dp;
     mock_closedirCalls++;
+    return FR_OK;
+}
+
+/* f_getfree: geometry scripted via Mock_FatFsSetFreeSpace(). */
+static FATFS  mock_fs;
+static DWORD  mock_freeClusters;
+static FRESULT mock_getfreeResult = FR_OK;
+static int    mock_getfreeCalls;
+
+void Mock_FatFsSetFreeSpace(DWORD nclst, WORD csize, WORD ssize,
+                            DWORD nfatent, FRESULT result)
+{
+    mock_freeClusters  = nclst;
+    mock_fs.csize      = csize;
+    mock_fs.ssize      = ssize;
+    mock_fs.n_fatent   = nfatent;
+    mock_getfreeResult = result;
+}
+
+int Mock_FatFsGetfreeCalls(void) { return mock_getfreeCalls; }
+
+FRESULT f_getfree(const TCHAR *path, DWORD *nclst, FATFS **fatfs)
+{
+    (void)path;
+    mock_getfreeCalls++;
+    if (mock_getfreeResult != FR_OK)
+    {
+        return mock_getfreeResult;
+    }
+    if (nclst != NULL)
+    {
+        *nclst = mock_freeClusters;
+    }
+    if (fatfs != NULL)
+    {
+        *fatfs = &mock_fs;
+    }
     return FR_OK;
 }
 
@@ -409,6 +525,9 @@ static bool     mock_tcpOpen      = false;
 static bool     mock_tcpWasReset  = false;
 static int      mock_tcpServerOpenCalls;
 static int      mock_tcpDisconnectCalls;
+static int      mock_tcpClientOpenCalls;
+static bool     mock_tcpClientOpenFails;
+static bool     mock_tcpConnectFails;
 static uint16_t mock_tcpLastPort;
 
 void Mock_TcpReset(void)
@@ -421,6 +540,9 @@ void Mock_TcpReset(void)
     mock_tcpWasReset = false;
     mock_tcpServerOpenCalls = 0;
     mock_tcpDisconnectCalls = 0;
+    mock_tcpClientOpenCalls = 0;
+    mock_tcpClientOpenFails = false;
+    mock_tcpConnectFails   = false;
     mock_tcpLastPort = 0U;
 }
 
@@ -455,6 +577,11 @@ void Mock_TcpPushRx(const void *data, uint16_t len)
 }
 
 uint16_t Mock_TcpTxLen(void)                  { return mock_tcpTxLen; }
+void Mock_TcpTxReset(void)
+{
+    mock_tcpTxLen = 0U;
+    mock_tcpTx[0] = '\0';
+}
 const uint8_t *Mock_TcpTxData(void)           { return mock_tcpTx; }
 int Mock_TcpDisconnectCalls(void)             { return mock_tcpDisconnectCalls; }
 int Mock_TcpServerOpenCalls(void)             { return mock_tcpServerOpenCalls; }
@@ -554,6 +681,38 @@ void TCPIP_TCP_Flush(TCP_SOCKET sock)
     (void)sock;
 }
 
+/* ---- outbound client sockets (webhook) ---- */
+TCP_SOCKET TCPIP_TCP_ClientOpen(int addrType, uint16_t remotePort,
+                                IP_MULTI_ADDRESS *remoteAddress)
+{
+    (void)addrType; (void)remotePort; (void)remoteAddress;
+    mock_tcpClientOpenCalls++;
+    if (mock_tcpClientOpenFails)
+    {
+        return INVALID_SOCKET;
+    }
+    mock_tcpOpen = true;
+    return (TCP_SOCKET)2;
+}
+
+bool TCPIP_TCP_Connect(TCP_SOCKET sock)
+{
+    (void)sock;
+    return !mock_tcpConnectFails;
+}
+
+bool TCPIP_TCP_Close(TCP_SOCKET sock)
+{
+    (void)sock;
+    mock_tcpDisconnectCalls++;
+    mock_tcpConnected = false;
+    return true;
+}
+
+void Mock_TcpClientSetOpenFail(bool fail)  { mock_tcpClientOpenFails = fail; }
+void Mock_TcpClientSetConnectFail(bool f)  { mock_tcpConnectFails = f; }
+int  Mock_TcpClientOpenCalls(void)         { return mock_tcpClientOpenCalls; }
+
 uint16_t TCPIP_TCP_OptionsSet(TCP_SOCKET sock, int option, void *optValue)
 {
     (void)sock;
@@ -561,6 +720,26 @@ uint16_t TCPIP_TCP_OptionsSet(TCP_SOCKET sock, int option, void *optValue)
     (void)optValue;
     return 0U;
 }
+
+/* ================================================================== */
+/* TCP/IP net-handle helpers                                           */
+/* ================================================================== */
+
+static uint32_t mock_netIp = 0x9701A8C0U;   /* v[]={192,168,1,151} on LE */
+
+TCPIP_NET_HANDLE TCPIP_STACK_NetHandleGet(const char *interface)
+{
+    (void)interface;
+    return (TCPIP_NET_HANDLE)1;
+}
+
+uint32_t TCPIP_STACK_NetAddress(TCPIP_NET_HANDLE hNet)
+{
+    (void)hNet;
+    return mock_netIp;
+}
+
+void Mock_NetSetIp(uint32_t ip) { mock_netIp = ip; }
 
 /* ================================================================== */
 /* Main_* accessors                                                   */
@@ -666,7 +845,9 @@ void Mock_ConsoleSetMirror(const char *text, size_t len)
     mock_consoleMirrorLen = len;
 }
 
-uint32_t Console_MirrorCopy(char *dest, uint32_t destSize)
+/* Weak: suites that link the real console.c (tcp_console tests) override
+   this stub with the production implementation. */
+__attribute__((weak)) uint32_t Console_MirrorCopy(char *dest, uint32_t destSize)
 {
     uint32_t n = (uint32_t)mock_consoleMirrorLen;
     if (n > destSize)
@@ -683,6 +864,171 @@ uint32_t Console_MirrorCopy(char *dest, uint32_t destSize)
 /* ================================================================== */
 /* Reset                                                              */
 /* ================================================================== */
+
+/* ================= DNS client + RCON mocks ================= */
+
+static int      mock_dnsResolveCalls;
+static int      mock_dnsIsNameCalls;
+static int      mock_dnsState = -5;      /* TCPIP_DNS_RES_SERVER_TMO */
+static uint8_t  mock_dnsIp[4] = {0,0,0,0};
+static char     mock_dnsLastName[65];
+static uint32_t mock_rconCause = 0x00000002u; /* POR */
+
+int TCPIP_DNS_Resolve(const char *hostName, int type)
+{
+    (void)type;
+    mock_dnsResolveCalls++;
+    snprintf(mock_dnsLastName, sizeof(mock_dnsLastName), "%s",
+             (hostName != NULL) ? hostName : "");
+    return 0;
+}
+
+int TCPIP_DNS_IsNameResolved(const char *hostName, IPV4_ADDR *ipv4,
+                             IPV6_ADDR *ipv6)
+{
+    (void)hostName;
+    (void)ipv6;
+    mock_dnsIsNameCalls++;
+    if ((mock_dnsState == 0) && (ipv4 != NULL))
+    {
+        memcpy(ipv4->v, mock_dnsIp, 4U);
+    }
+    return mock_dnsState;
+}
+
+void Mock_DnsSetResult(int state, uint8_t a, uint8_t b, uint8_t c, uint8_t d)
+{
+    mock_dnsState = state;
+    mock_dnsIp[0] = a; mock_dnsIp[1] = b; mock_dnsIp[2] = c; mock_dnsIp[3] = d;
+}
+
+int         Mock_DnsResolveCalls(void)    { return mock_dnsResolveCalls; }
+int         Mock_DnsIsNameCalls(void)     { return mock_dnsIsNameCalls; }
+const char *Mock_DnsLastResolveName(void) { return mock_dnsLastName; }
+
+uint32_t RCON_ResetCauseGet(void) { return mock_rconCause; }
+void     Mock_RconSet(uint32_t cause) { mock_rconCause = cause; }
+
+/* ================= UDP socket mocks (SNTP/NTP client) ============= */
+
+#define MOCK_UDP_RX_SIZE 128U
+#define MOCK_UDP_TX_SIZE 128U
+
+static bool     mock_udpOpen       = false;
+static uint16_t mock_udpRemotePort = 0U;
+static uint8_t  mock_udpRemoteIp[4] = {0,0,0,0};
+static int      mock_udpOpenCalls  = 0;
+static int      mock_udpCloseCalls = 0;
+static int      mock_udpPutCalls   = 0;
+
+static uint8_t  mock_udpRx[MOCK_UDP_RX_SIZE];
+static uint16_t mock_udpRxLen = 0U;
+static uint16_t mock_udpRxPos = 0U;
+
+static uint8_t  mock_udpTx[MOCK_UDP_TX_SIZE];
+static uint16_t mock_udpTxLen = 0U;
+
+void Mock_UdpReset(void)
+{
+    mock_udpOpen = false;
+    mock_udpRemotePort = 0U;
+    memset(mock_udpRemoteIp, 0, sizeof(mock_udpRemoteIp));
+    mock_udpOpenCalls = mock_udpCloseCalls = mock_udpPutCalls = 0;
+    mock_udpRxLen = mock_udpRxPos = 0U;
+    mock_udpTxLen = 0U;
+}
+
+void Mock_UdpPushRx(const void *data, uint16_t len)
+{
+    if ((data == NULL) || (len == 0U))
+    {
+        return;
+    }
+    if (len > MOCK_UDP_RX_SIZE)
+    {
+        len = MOCK_UDP_RX_SIZE;
+    }
+    memcpy(mock_udpRx, data, len);
+    mock_udpRxLen = len;
+    mock_udpRxPos = 0U;
+}
+
+uint16_t       Mock_UdpTxLen(void)        { return mock_udpTxLen; }
+const uint8_t *Mock_UdpTxData(void)       { return mock_udpTx; }
+int            Mock_UdpOpenCalls(void)    { return mock_udpOpenCalls; }
+int            Mock_UdpCloseCalls(void)   { return mock_udpCloseCalls; }
+uint16_t       Mock_UdpLastRemotePort(void){ return mock_udpRemotePort; }
+void           Mock_UdpLastRemoteIp(uint8_t ip[4])
+{
+    memcpy(ip, mock_udpRemoteIp, 4U);
+}
+
+UDP_SOCKET TCPIP_UDP_ClientOpen(int addrType, UDP_PORT remotePort,
+                               IP_MULTI_ADDRESS *remoteAddress)
+{
+    (void)addrType;
+    mock_udpOpenCalls++;
+    mock_udpRemotePort = (uint16_t)remotePort;
+    if (remoteAddress != NULL)
+    {
+        memcpy(mock_udpRemoteIp, remoteAddress->v4Add.v, 4U);
+    }
+    mock_udpOpen = true;
+    mock_udpRxLen = mock_udpRxPos = 0U;
+    return (UDP_SOCKET)7;
+}
+
+bool TCPIP_UDP_Close(UDP_SOCKET hUDP)
+{
+    (void)hUDP;
+    mock_udpCloseCalls++;
+    mock_udpOpen = false;
+    return true;
+}
+
+uint16_t TCPIP_UDP_GetIsReady(UDP_SOCKET hUDP)
+{
+    (void)hUDP;
+    if (!mock_udpOpen)
+    {
+        return 0U;
+    }
+    return (uint16_t)(mock_udpRxLen - mock_udpRxPos);
+}
+
+uint16_t TCPIP_UDP_ArrayGet(UDP_SOCKET hUDP, uint8_t *data, uint16_t len)
+{
+    (void)hUDP;
+    uint16_t avail = (uint16_t)(mock_udpRxLen - mock_udpRxPos);
+    if (len > avail)
+    {
+        len = avail;
+    }
+    if ((data != NULL) && (len > 0U))
+    {
+        memcpy(data, mock_udpRx + mock_udpRxPos, len);
+        mock_udpRxPos = (uint16_t)(mock_udpRxPos + len);
+    }
+    if (mock_udpRxPos >= mock_udpRxLen)
+    {
+        mock_udpRxLen = mock_udpRxPos = 0U;
+    }
+    return len;
+}
+
+uint16_t TCPIP_UDP_ArrayPut(UDP_SOCKET hUDP, const uint8_t *data,
+                            uint16_t len)
+{
+    (void)hUDP;
+    mock_udpPutCalls++;
+    if ((data != NULL) && (len > 0U) &&
+        (len <= MOCK_UDP_TX_SIZE))
+    {
+        memcpy(mock_udpTx, data, len);
+        mock_udpTxLen = len;
+    }
+    return len;
+}
 
 void Mock_Reset(void)
 {
@@ -742,4 +1088,104 @@ void Mock_Reset(void)
     snprintf(mock_ethIp, sizeof(mock_ethIp), "192.168.1.151");
     mock_consoleMirrorLen = 0U;
     mock_consoleMirror[0] = '\0';
+
+    mock_getfreeResult = FR_OK;
+    mock_freeClusters = 0U;
+    mock_fs.n_fatent = mock_fs.csize = mock_fs.ssize = 0;
+    mock_getfreeCalls = 0;
+
+    mock_writeOpenResult = FR_OK;
+    mock_writeResult     = FR_OK;
+    mock_unlinkResult    = FR_OK;
+    mock_writeActive     = false;
+    mock_writeLen        = 0U;
+    mock_writePath[0]    = mock_writeBuf[0] = '\0';
+    mock_writeCalls = mock_unlinkCalls = 0;
+    mock_lastUnlinkPath[0] = '\0';
+
+    mock_dnsResolveCalls = mock_dnsIsNameCalls = 0;
+    mock_dnsState = -5;
+    memset(mock_dnsIp, 0, sizeof(mock_dnsIp));
+    mock_dnsLastName[0] = '\0';
+    mock_rconCause = 0x00000002u;
+
+    Mock_UdpReset();
 }
+
+/* ================= CAN1 + SYS_TIME mocks ================= */
+#include "peripheral/can/plib_can1.h"
+#include "system/time/sys_time.h"
+
+static CAN_ERROR     mock_canErr = CAN_ERROR_NONE;
+static bool           mock_canTxFail = false;
+static uint32_t       mock_canTxCount = 0U;
+static uint32_t       mock_sysTimeMs = 0U;
+
+/* RX injection queue: frames pushed by Mock_Can1InjectRx are returned by
+   CAN1_MessageReceive until drained. */
+#define MOCK_CAN_RXQ 8U
+typedef struct { uint32_t id; uint8_t len; uint8_t data[8]; } MockCanRx;
+static MockCanRx      mock_canRxQ[MOCK_CAN_RXQ];
+static uint8_t        mock_canRxHead, mock_canRxTail;
+
+static CAN_CALLBACK   mock_canRxCb = NULL;
+static CAN_CALLBACK   mock_canErrCb = NULL;
+static uintptr_t      mock_canRxCbCtx = 0, mock_canErrCbCtx = 0;
+
+void CAN1_Initialize(void) { }
+
+bool CAN1_MessageTransmit(uint32_t id, uint8_t length, uint8_t *data,
+                          uint8_t fifoNum, CAN_MSG_TX_ATTRIBUTE msgAttr)
+{
+    (void)id; (void)length; (void)data; (void)fifoNum; (void)msgAttr;
+    mock_canTxCount++;
+    return !mock_canTxFail;
+}
+
+bool CAN1_MessageReceive(uint32_t *id, uint8_t *length, uint8_t *data,
+                         uint16_t *timestamp, uint8_t fifoNum,
+                         CAN_MSG_RX_ATTRIBUTE *msgAttr)
+{
+    (void)fifoNum; (void)msgAttr;
+    if (mock_canRxHead == mock_canRxTail) { return false; }
+    MockCanRx *f = &mock_canRxQ[mock_canRxTail];
+    mock_canRxTail = (uint8_t)((mock_canRxTail + 1U) % MOCK_CAN_RXQ);
+    *id = f->id; *length = f->len;
+    memcpy(data, f->data, f->len);
+    *timestamp = (uint16_t)(mock_sysTimeMs & 0xFFFFU);
+    if (msgAttr != NULL) { *msgAttr = CAN_MSG_RX_DATA_FRAME; }
+    return true;
+}
+
+CAN_ERROR CAN1_ErrorGet(void) { return mock_canErr; }
+void CAN1_ErrorCountGet(uint8_t *tx, uint8_t *rx) { if (tx) *tx = 0; if (rx) *rx = 0; }
+void CAN1_CallbackRegister(CAN_CALLBACK cb, uintptr_t ctx, uint8_t fifo)
+{ (void)fifo; mock_canRxCb = cb; mock_canRxCbCtx = ctx; }
+void CAN1_ErrorCallbackRegister(CAN_CALLBACK cb, uintptr_t ctx)
+{ mock_canErrCb = cb; mock_canErrCbCtx = ctx; }
+
+void Mock_Can1Reset(void)
+{
+    mock_canErr = CAN_ERROR_NONE;
+    mock_canTxFail = false;
+    mock_canTxCount = 0U;
+    mock_canRxHead = mock_canRxTail = 0U;
+    mock_canRxCb = mock_canErrCb = NULL;
+    mock_canRxCbCtx = mock_canErrCbCtx = 0;
+}
+void Mock_Can1SetError(CAN_ERROR err)      { mock_canErr = err; }
+void Mock_Can1SetTxFail(bool fail)        { mock_canTxFail = fail; }
+uint32_t Mock_Can1TxCount(void)           { return mock_canTxCount; }
+void Mock_Can1InjectRx(uint32_t id, uint8_t len, const uint8_t *data)
+{
+    uint8_t next = (uint8_t)((mock_canRxHead + 1U) % MOCK_CAN_RXQ);
+    if (next == mock_canRxTail) { return; }
+    MockCanRx *f = &mock_canRxQ[mock_canRxHead];
+    f->id = id; f->len = len;
+    memcpy(f->data, data, (len > 8U) ? 8U : len);
+    mock_canRxHead = next;
+    if (mock_canRxCb != NULL) { mock_canRxCb(mock_canRxCbCtx); }
+}
+
+uint32_t SYS_TIME_GetMilliseconds(void) { return mock_sysTimeMs; }
+void Mock_SysTimeSetMs(uint32_t ms)     { mock_sysTimeMs = ms; }

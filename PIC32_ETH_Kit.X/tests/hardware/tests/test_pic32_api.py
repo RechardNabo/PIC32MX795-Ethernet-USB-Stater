@@ -86,9 +86,3 @@ def test_api_usbfiles_root_or_error(pic32):
         for entry in data["files"]:
             assert "n" in entry and "s" in entry and "d" in entry
 
-
-def test_api_usbdebug_stage0(pic32):
-    """Raw-geometry probe must always answer with parseable JSON."""
-    # usbdebug is not wrapped; hit it directly.
-    data = pic32.get_json("/api/usbdebug?stage=0")
-    assert "stage" in data

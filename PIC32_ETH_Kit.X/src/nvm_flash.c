@@ -37,7 +37,7 @@
    with 0xFF; word program ANDs the data in (flash cells only clear bits),
    and only succeeds on an erased page - mirroring the real controller.
    ====================================================================== */
-#define HOST_FLASH_SIZE   (NVM_STG_LENGTH + NVM_PAGE_SIZE)   /* + flag page */
+#define HOST_FLASH_SIZE   (NVM_STG_LENGTH + 2U * NVM_PAGE_SIZE) /* +settings +flag */
 #define HOST_PAGES        (HOST_FLASH_SIZE / NVM_PAGE_SIZE)
 
 static uint8_t  hostFlash[HOST_FLASH_SIZE];

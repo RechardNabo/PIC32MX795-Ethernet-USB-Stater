@@ -21,6 +21,12 @@ static bool g_mounted = false;
 static int g_lastDirError = 0;
 static int g_lastFileError = 0;
 
+/* Streaming write session (single active writer; FIL is static to keep
+   the deep HTTP/TCPIP call chain off the stack). */
+static FIL  g_upFile;
+static bool g_upActive = false;
+static int  g_upError  = 0;
+
 static USB_HOST_EVENT_RESPONSE USBStorage_HostEventHandler(
     USB_HOST_EVENT event,
     void *eventData,
@@ -114,6 +120,12 @@ void USBStorage_Tasks(void)
     {
         if (!mediaPresent)
         {
+            if (g_upActive)
+            {
+                (void)f_close(&g_upFile);
+                g_upActive = false;
+                g_upError  = (int)FR_NOT_READY;
+            }
             (void)SYS_FS_Unmount(USB_STORAGE_MOUNT_PATH);
             g_mounted = false;
             g_scsiReady = false;
@@ -337,6 +349,39 @@ bool USBStorage_GetCapacityKB(uint32_t *totalKB)
     return true;
 }
 
+bool USBStorage_GetFreeSpaceKB(uint32_t *freeKB, uint32_t *totalKB)
+{
+    FATFS *fs    = NULL;
+    DWORD  nclst = 0U;
+
+    if (!g_mounted || (freeKB == NULL) || (totalKB == NULL))
+    {
+        return false;
+    }
+    if ((f_getfree((const TCHAR *)"0:/", &nclst, &fs) != FR_OK) || (fs == NULL))
+    {
+        return false;
+    }
+
+    /* bytes/cluster = csize sectors * sector size. ffconf fixes
+       FF_MAX_SS == FF_MIN_SS == 512 so FATFS has no ssize member and the
+       sector size is the compile-time constant (same assumption
+       USBStorage_GetCapacityKB makes for the disk geometry). */
+    {
+        uint32_t clusBytes = (uint32_t)fs->csize * 512U;
+        uint32_t clusKB    = clusBytes / 1024U;
+        uint32_t totalClus = (fs->n_fatent > 2U) ? (fs->n_fatent - 2U) : 0U;
+
+        if (clusKB == 0U)
+        {
+            return false;
+        }
+        *freeKB  = nclst * clusKB;
+        *totalKB = totalClus * clusKB;
+    }
+    return true;
+}
+
 size_t USBStorage_ListDir(const char *relativePath,
                           USB_STORAGE_DIR_ENTRY *entries,
                           size_t maxEntries)
@@ -438,178 +483,110 @@ int USBStorage_LastFileError(void)
     return g_lastFileError;
 }
 
-/* Debug probe: exercises one FatFs step per stage so a crashing call can be
-   isolated over HTTP. Returns 0 and fills jsonOut, or -1 if not mounted. */
-int USBStorage_DebugProbe(int stage, char *jsonOut, size_t jsonSize)
+/* --------------------------------------------------------------------------
+   Write path — streamed FAT writes for the dashboard upload endpoint.
+   Single active writer (FIL is static to keep the deep HTTP/TCPIP call
+   chain off the stack); WriteEnd must always run, even after an error,
+   so the file object is never left open.
+   -------------------------------------------------------------------------- */
+bool USBStorage_WriteBegin(const char *relativePath)
 {
-    static DIR dirObj;
-    static FILINFO finfo;
+    static char fatPath[USB_STORAGE_PATH_MAX + 8U];
+    int pathLength;
     FRESULT fr;
-    int n;
 
-    if (!g_mounted || (jsonOut == NULL) || (jsonSize == 0U))
+    g_upActive = false;
+    g_upError  = 0;
+
+    if (!g_mounted || !USBStorage_PathIsSafe(relativePath))
     {
-        return -1;
+        g_upError = (int)FR_INVALID_NAME;
+        return false;
     }
 
-    if (stage == 0)
+    pathLength = snprintf(fatPath, sizeof(fatPath), "0:/%s", relativePath);
+    if ((pathLength < 0) || ((size_t)pathLength >= sizeof(fatPath)))
     {
-        /* Raw geometry: proves what the media layer reports. */
-        SYS_FS_MEDIA_GEOMETRY *geo =
-            SYS_FS_MEDIA_MANAGER_GetMediaGeometry(0U);
-        uint32_t sectors = 0U;
-        (void)disk_ioctl(0U, GET_SECTOR_COUNT, &sectors);
-        if (geo == NULL)
-        {
-            (void)snprintf(jsonOut, jsonSize,
-                "{\"stage\":0,\"geo\":null,\"sectors\":%lu}",
-                (unsigned long)sectors);
-        }
-        else
-        {
-            (void)snprintf(jsonOut, jsonSize,
-                "{\"stage\":0,\"blockSize\":%lu,\"numBlocks\":%lu,"
-                "\"sectors\":%lu,\"capacityKB\":%lu}",
-                (unsigned long)geo->geometryTable[0].blockSize,
-                (unsigned long)geo->geometryTable[0].numBlocks,
-                (unsigned long)sectors,
-                (unsigned long)(sectors / 2U));
-        }
-        return 0;
+        g_upError = (int)FR_INVALID_NAME;
+        return false;
     }
 
-    if (stage == 1)
+    fr = f_open(&g_upFile, (const TCHAR *)fatPath,
+                (BYTE)(FA_WRITE | FA_CREATE_ALWAYS));
+    if (fr != FR_OK)
     {
-        /* f_opendir + f_closedir only -- isolates open/close. */
-        fr = f_opendir(&dirObj, (const TCHAR *)"0:/");
-        if (fr == FR_OK)
-        {
-            (void)f_closedir(&dirObj);
-        }
-        (void)snprintf(jsonOut, jsonSize,
-            "{\"stage\":1,\"opendirFr\":%d}", (int)fr);
-        return 0;
+        g_upError = (int)fr;
+        return false;
     }
 
-    if (stage == 2)
+    g_upActive = true;
+    return true;
+}
+
+bool USBStorage_WriteAppend(const void *data, size_t size)
+{
+    UINT written = 0U;
+    FRESULT fr;
+
+    if (!g_upActive || (data == NULL) || (size == 0U))
     {
-        /* f_opendir + up to 4 f_readdir -- isolates the read path. */
-        size_t pos = 0U;
-        fr = f_opendir(&dirObj, (const TCHAR *)"0:/");
-        pos += (size_t)snprintf(jsonOut + pos, jsonSize - pos,
-            "{\"stage\":2,\"opendirFr\":%d,\"reads\":[", (int)fr);
-        if (fr == FR_OK)
-        {
-            for (n = 0; n < 4; n++)
-            {
-                (void)memset(&finfo, 0, sizeof(finfo));
-                fr = f_readdir(&dirObj, &finfo);
-                pos += (size_t)snprintf(jsonOut + pos, jsonSize - pos,
-                    "%s{\"i\":%d,\"fr\":%d,\"name\":\"%.12s\"}",
-                    (n > 0) ? "," : "", n, (int)fr, finfo.fname);
-                if ((fr != FR_OK) || (finfo.fname[0] == '\0'))
-                {
-                    break;
-                }
-            }
-            (void)f_closedir(&dirObj);
-        }
-        pos += (size_t)snprintf(jsonOut + pos, jsonSize - pos, "]}");
-        return 0;
+        return false;
     }
 
-    if (stage == 3 || stage == 4)
+    fr = f_write(&g_upFile, data, (UINT)size, &written);
+    if ((fr != FR_OK) || (written != (UINT)size))
     {
-        /* Raw sector reads: stage 3 = sector 0 (BPB), stage 4 = sector 244000
-           (typical FAT32 root-dir region on an 8 GB stick). Splits "LFN code"
-           crashes from "sector read path" crashes. */
-        static uint8_t secBuf[512];
-        uint32_t lba = (stage == 3) ? 0U : 244000U;
-        DRESULT dr;
+        g_upError = (fr != FR_OK) ? (int)fr : (int)FR_INT_ERR;
+        return false;
+    }
+    return true;
+}
 
-        dr = disk_read(0U, secBuf, lba, 1U);
-        (void)snprintf(jsonOut, jsonSize,
-            "{\"stage\":%d,\"lba\":%lu,\"dres\":%d,"
-            "\"head\":\"%02x%02x%02x%02x%02x%02x%02x%02x\"}",
-            stage, (unsigned long)lba, (int)dr,
-            secBuf[0], secBuf[1], secBuf[2], secBuf[3],
-            secBuf[4], secBuf[5], secBuf[6], secBuf[7]);
-        return 0;
+bool USBStorage_WriteEnd(void)
+{
+    FRESULT fr;
+
+    if (!g_upActive)
+    {
+        return false;
+    }
+    g_upActive = false;
+
+    fr = f_close(&g_upFile);
+    if ((fr != FR_OK) || (g_upError != 0))
+    {
+        g_lastFileError = (g_upError != 0) ? g_upError : (int)fr;
+        return false;
+    }
+    return true;
+}
+
+bool USBStorage_DeleteFile(const char *relativePath)
+{
+    static char fatPath[USB_STORAGE_PATH_MAX + 8U];
+    int pathLength;
+    FRESULT fr;
+
+    if (!g_mounted || !USBStorage_PathIsSafe(relativePath))
+    {
+        g_lastFileError = (int)FR_INVALID_NAME;
+        return false;
     }
 
-    if (stage == 5)
+    pathLength = snprintf(fatPath, sizeof(fatPath), "0:/%s", relativePath);
+    if ((pathLength < 0) || ((size_t)pathLength >= sizeof(fatPath)))
     {
-        /* Subdirectory with a space in the name: exercises the LFN path-walk
-           inside f_opendir ("System Volume Information" is the hidden dir). */
-        fr = f_opendir(&dirObj, (const TCHAR *)"0:/System Volume Information");
-        if (fr == FR_OK)
-        {
-            (void)f_closedir(&dirObj);
-        }
-        (void)snprintf(jsonOut, jsonSize,
-            "{\"stage\":5,\"opendirFr\":%d}", (int)fr);
-        return 0;
+        g_lastFileError = (int)FR_INVALID_NAME;
+        return false;
     }
 
-    if (stage == 6)
+    fr = f_unlink((const TCHAR *)fatPath);
+    if (fr != FR_OK)
     {
-        /* f_open only -- isolates path resolution + dir_find for the SVG. */
-        static FIL probeFile;
-        fr = f_open(&probeFile, (const TCHAR *)"0:/WBDesign20.svg", FA_READ);
-        if (fr == FR_OK)
-        {
-            (void)f_close(&probeFile);
-        }
-        (void)snprintf(jsonOut, jsonSize,
-            "{\"stage\":6,\"openFr\":%d}", (int)fr);
-        return 0;
+        g_lastFileError = (int)fr;
+        return false;
     }
-
-    if (stage == 7)
-    {
-        /* f_open + f_read(64) + f_close -- the full file-read path. */
-        static FIL probeFile;
-        static uint8_t rdBuf[64];
-        static UINT got;
-        FRESULT fr2;
-
-        got = 0U;
-        fr = f_open(&probeFile, (const TCHAR *)"0:/WBDesign20.svg", FA_READ);
-        if (fr == FR_OK)
-        {
-            fr2 = f_read(&probeFile, rdBuf, (UINT)sizeof(rdBuf), &got);
-            (void)f_close(&probeFile);
-            (void)snprintf(jsonOut, jsonSize,
-                "{\"stage\":7,\"openFr\":0,\"readFr\":%d,\"got\":%lu,"
-                "\"head\":\"%02x%02x%02x%02x\"}",
-                (int)fr2, (unsigned long)got,
-                rdBuf[0], rdBuf[1], rdBuf[2], rdBuf[3]);
-        }
-        else
-        {
-            (void)snprintf(jsonOut, jsonSize,
-                "{\"stage\":7,\"openFr\":%d}", (int)fr);
-        }
-        return 0;
-    }
-
-    if (stage == 8)
-    {
-        /* Multi-sector raw read (8 sectors) -- tests whether SCSI READ(10)
-           with block counts > 1 completes. */
-        static uint8_t secBuf[4096];
-        DRESULT dr;
-
-        dr = disk_read(0U, secBuf, 244000U, 8U);
-        (void)snprintf(jsonOut, jsonSize,
-            "{\"stage\":8,\"lba\":244000,\"count\":8,\"dres\":%d,"
-            "\"head\":\"%02x%02x%02x%02x\"}",
-            (int)dr, secBuf[0], secBuf[1], secBuf[2], secBuf[3]);
-        return 0;
-    }
-
-    (void)snprintf(jsonOut, jsonSize, "{\"stage\":%d,\"err\":\"bad stage\"}", stage);
-    return -1;
+    return true;
 }
 
 #ifdef UNIT_TEST_HOST
@@ -624,5 +601,7 @@ void USBStorage_TestReset(void)
     g_mounted           = false;
     g_lastDirError      = 0;
     g_lastFileError     = 0;
+    g_upActive          = false;
+    g_upError           = 0;
 }
 #endif /* UNIT_TEST_HOST */

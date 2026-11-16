@@ -15,8 +15,9 @@
 
   Flash map (must match p32MX795F512L_app.ld in the application project):
     0x9D000000  bootloader code (8 KB)
-    0x9D002000  application     (240 KB)
-    0x9D03E000  OTA staging     (260 KB)
+    0x9D002000  application     (244 KB)
+    0x9D03F000  OTA staging     (252 KB)
+    0x9D07E000  settings page   (4 KB)
     0x9D07F000  OTA flag page   (4 KB)
 *******************************************************************************/
 
@@ -66,9 +67,9 @@ const uint32_t __DEVCFG3_manual = 0xFCFFFFFE;
 #define BL_BASE       0x9D000000UL
 #define BL_LENGTH     0x2000UL      /* 8 KB bootloader code region          */
 #define APP_BASE      0x9D002000UL
-#define APP_LENGTH    0x3C000UL     /* 240 KB application region            */
-#define STG_BASE      0x9D03E000UL
-#define STG_LENGTH    0x41000UL     /* 260 KB staging region                */
+#define APP_LENGTH    0x3D000UL     /* 244 KB application region            */
+#define STG_BASE      0x9D03F000UL
+#define STG_LENGTH    0x3F000UL     /* 252 KB staging region                */
 #define FLAG_PAGE     0x9D07F000UL
 
 #define OTA_MAGIC     0x4F544131UL  /* "OTA1"                               */

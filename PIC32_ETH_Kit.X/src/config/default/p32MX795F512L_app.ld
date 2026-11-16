@@ -15,7 +15,7 @@
  *     0x9D002490  .startup (crt0)
  *     0x9D003000  exception_mem (ebase + vectors)
  *     0x9D004000  .text/.rodata/.dinit (232 KB)
- *   0x9D03E000  OTA staging (260 KB)
+ *   0x9D03F000  OTA staging (252 KB)
  *   0x9D07F000  OTA flag page (4 KB)
  *
  * Config words remain at their fixed boot-flash addresses (0xBFC02FF0..)
@@ -45,7 +45,7 @@ _GEN_EXCPT_ADDR = _ebase_address + 0x180;
 
 MEMORY
 {
-  kseg0_program_mem (rx)  : ORIGIN = 0x9D004000, LENGTH = 0x3A000
+  kseg0_program_mem (rx)  : ORIGIN = 0x9D004000, LENGTH = 0x3B000
   kseg0_boot_mem          : ORIGIN = 0x9D002490, LENGTH = 0x970
   exception_mem           : ORIGIN = 0x9D003000, LENGTH = 0x1000
   kseg1_boot_mem          : ORIGIN = 0x9D002000, LENGTH = 0x490

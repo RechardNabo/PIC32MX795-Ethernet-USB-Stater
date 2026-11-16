@@ -463,123 +463,156 @@ void test_usb_storage_readfile_truncates_at_buffer_size(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* Debug probe                                                         */
+/* Free space (f_getfree)                                              */
 /* ------------------------------------------------------------------ */
 
-void test_usb_storage_debugprobe_requires_mount(void)
+void test_usb_storage_freespace_reports_kb(void)
+{
+    MountDrive();
+    /* 8 GB stick: 512 B sectors, 64-sector (32 KiB) clusters.
+       n_fatent = clusters + 2. */
+    Mock_FatFsSetFreeSpace(3900000U, 64U, 512U, 3900002U, FR_OK);
+
+    uint32_t freeKB = 0U, totalKB = 0U;
+    TEST_ASSERT_TRUE(USBStorage_GetFreeSpaceKB(&freeKB, &totalKB));
+    /* cluster = 64*512 = 32768 B = 32 KiB */
+    TEST_ASSERT_EQUAL_UINT32(3900000U * 32U, freeKB);
+    TEST_ASSERT_EQUAL_UINT32(3900000U * 32U, totalKB);
+}
+
+void test_usb_storage_freespace_requires_mount(void)
 {
     (void)USBStorage_Initialize();
-    char json[128];
-    TEST_ASSERT_EQUAL(-1, USBStorage_DebugProbe(0, json, sizeof(json)));
+    uint32_t freeKB = 1U, totalKB = 1U;
+    TEST_ASSERT_FALSE(USBStorage_GetFreeSpaceKB(&freeKB, &totalKB));
 }
 
-void test_usb_storage_debugprobe_stage0_reports_geometry(void)
+void test_usb_storage_freespace_getfree_error_fails(void)
 {
     MountDrive();
-    Mock_MediaSetGeometry(512U, 15633408U, true);
-    Mock_DiskSetSectorCount(15633408U);
-
-    char json[256];
-    TEST_ASSERT_EQUAL(0, USBStorage_DebugProbe(0, json, sizeof(json)));
-    TEST_ASSERT_NOT_NULL(strstr(json, "\"blockSize\":512"));
-    TEST_ASSERT_NOT_NULL(strstr(json, "\"numBlocks\":15633408"));
-    TEST_ASSERT_NOT_NULL(strstr(json, "\"capacityKB\":7816704"));
+    Mock_FatFsSetFreeSpace(0U, 64U, 512U, 0U, FR_DISK_ERR);
+    uint32_t freeKB = 1U, totalKB = 1U;
+    TEST_ASSERT_FALSE(USBStorage_GetFreeSpaceKB(&freeKB, &totalKB));
 }
 
-void test_usb_storage_debugprobe_stage1_opendir_only(void)
+void test_usb_storage_freespace_zero_cluster_size_fails(void)
 {
     MountDrive();
-    char json[128];
-    TEST_ASSERT_EQUAL(0, USBStorage_DebugProbe(1, json, sizeof(json)));
-    TEST_ASSERT_NOT_NULL(strstr(json, "\"stage\":1"));
-    TEST_ASSERT_NOT_NULL(strstr(json, "\"opendirFr\":0"));
-    TEST_ASSERT_EQUAL(1, Mock_FatFsOpendirCalls());
-    TEST_ASSERT_EQUAL(0, Mock_FatFsReaddirCalls());
-}
-
-void test_usb_storage_debugprobe_stage2_reads_entries(void)
-{
-    MountDrive();
-    static const MockDirEntry dir[] = {
-        { "one", 1U, false }, { "two", 2U, false },
-    };
-    Mock_FatFsResetDir(dir, 2);
-
-    char json[512];
-    TEST_ASSERT_EQUAL(0, USBStorage_DebugProbe(2, json, sizeof(json)));
-    TEST_ASSERT_NOT_NULL(strstr(json, "\"stage\":2"));
-    TEST_ASSERT_NOT_NULL(strstr(json, "\"name\":\"one\""));
-    TEST_ASSERT_NOT_NULL(strstr(json, "\"name\":\"two\""));
-}
-
-void test_usb_storage_debugprobe_stage3_reads_sector0(void)
-{
-    MountDrive();
-    Mock_DiskFillPattern(0xA5U);
-
-    char json[256];
-    TEST_ASSERT_EQUAL(0, USBStorage_DebugProbe(3, json, sizeof(json)));
-    TEST_ASSERT_NOT_NULL(strstr(json, "\"lba\":0"));
-    TEST_ASSERT_NOT_NULL(strstr(json, "\"dres\":0"));
-    TEST_ASSERT_EQUAL(1, Mock_DiskReadCalls());
-    TEST_ASSERT_EQUAL_UINT32(0U, Mock_DiskLastSector());
-    TEST_ASSERT_EQUAL_UINT32(1U, Mock_DiskLastCount());
-}
-
-void test_usb_storage_debugprobe_stage4_reads_high_lba(void)
-{
-    MountDrive();
-    char json[256];
-    TEST_ASSERT_EQUAL(0, USBStorage_DebugProbe(4, json, sizeof(json)));
-    TEST_ASSERT_NOT_NULL(strstr(json, "\"lba\":244000"));
-    TEST_ASSERT_EQUAL_UINT32(244000U, Mock_DiskLastSector());
-}
-
-void test_usb_storage_debugprobe_stage5_opens_system_volume_info(void)
-{
-    MountDrive();
-    char json[128];
-    TEST_ASSERT_EQUAL(0, USBStorage_DebugProbe(5, json, sizeof(json)));
-    TEST_ASSERT_EQUAL_STRING("0:/System Volume Information",
-                             Mock_FatFsLastOpendirPath());
-}
-
-void test_usb_storage_debugprobe_stage6_opens_svg(void)
-{
-    MountDrive();
-    char json[128];
-    TEST_ASSERT_EQUAL(0, USBStorage_DebugProbe(6, json, sizeof(json)));
-    TEST_ASSERT_EQUAL_STRING("0:/WBDesign20.svg",
-                             Mock_FatFsLastOpenPath());
-}
-
-void test_usb_storage_debugprobe_stage7_reads_svg(void)
-{
-    MountDrive();
-    static const uint8_t svgData[] = {0x3C, 0x73, 0x76, 0x67};  /* "<svg" */
-    Mock_FatFsSetFileData(svgData, sizeof(svgData));
-
-    char json[256];
-    TEST_ASSERT_EQUAL(0, USBStorage_DebugProbe(7, json, sizeof(json)));
-    TEST_ASSERT_NOT_NULL(strstr(json, "\"got\":4"));
-    TEST_ASSERT_NOT_NULL(strstr(json, "\"head\":\"3c737667\""));
-}
-
-void test_usb_storage_debugprobe_stage8_reads_8_sectors(void)
-{
-    MountDrive();
-    char json[256];
-    TEST_ASSERT_EQUAL(0, USBStorage_DebugProbe(8, json, sizeof(json)));
-    TEST_ASSERT_NOT_NULL(strstr(json, "\"count\":8"));
-    TEST_ASSERT_EQUAL_UINT32(8U, Mock_DiskLastCount());
-    TEST_ASSERT_EQUAL_UINT32(244000U, Mock_DiskLastSector());
-}
-
-void test_usb_storage_debugprobe_bad_stage_returns_error(void)
-{
-    MountDrive();
-    char json[128];
-    TEST_ASSERT_EQUAL(-1, USBStorage_DebugProbe(99, json, sizeof(json)));
+    Mock_FatFsSetFreeSpace(100U, 0U, 512U, 102U, FR_OK);
+    uint32_t freeKB = 1U, totalKB = 1U;
+    TEST_ASSERT_FALSE(USBStorage_GetFreeSpaceKB(&freeKB, &totalKB));
 }
 
 /* ------------------------------------------------------------------ */
+/* Write path (streaming upload)                                       */
+/* ------------------------------------------------------------------ */
+
+void test_usb_storage_writebegin_rejects_unsafe_path(void)
+{
+    MountDrive();
+    TEST_ASSERT_FALSE(USBStorage_WriteBegin("../evil.txt"));
+    TEST_ASSERT_FALSE(USBStorage_WriteBegin("/abs.txt"));
+    TEST_ASSERT_FALSE(USBStorage_WriteBegin(""));
+    TEST_ASSERT_EQUAL(0, Mock_FatFsWriteCalls());
+}
+
+void test_usb_storage_writebegin_requires_mount(void)
+{
+    (void)USBStorage_Initialize();
+    TEST_ASSERT_FALSE(USBStorage_WriteBegin("a.txt"));
+}
+
+void test_usb_storage_writebegin_open_error_fails(void)
+{
+    MountDrive();
+    Mock_FatFsSetWriteResults(FR_DENIED, FR_OK, FR_OK);
+    TEST_ASSERT_FALSE(USBStorage_WriteBegin("a.txt"));
+}
+
+void test_usb_storage_write_streams_and_closes(void)
+{
+    MountDrive();
+    static const uint8_t part1[] = "hello ";
+    static const uint8_t part2[] = "world";
+
+    TEST_ASSERT_TRUE(USBStorage_WriteBegin("logs/a.txt"));
+    TEST_ASSERT_TRUE(USBStorage_WriteAppend(part1, sizeof(part1) - 1U));
+    TEST_ASSERT_TRUE(USBStorage_WriteAppend(part2, sizeof(part2) - 1U));
+    TEST_ASSERT_TRUE(USBStorage_WriteEnd());
+
+    TEST_ASSERT_EQUAL_STRING("0:/logs/a.txt", Mock_FatFsWrittenPath());
+    TEST_ASSERT_EQUAL_UINT32(sizeof(part1) + sizeof(part2) - 2U,
+                             Mock_FatFsWrittenSize());
+    TEST_ASSERT_EQUAL_MEMORY("hello world", Mock_FatFsWrittenData(), 11U);
+}
+
+void test_usb_storage_writeappend_without_begin_fails(void)
+{
+    MountDrive();
+    uint8_t b = 'x';
+    TEST_ASSERT_FALSE(USBStorage_WriteAppend(&b, 1U));
+}
+
+void test_usb_storage_writeappend_disk_error_marks_end_failed(void)
+{
+    MountDrive();
+    static const uint8_t data[] = "abc";
+    Mock_FatFsSetWriteResults(FR_OK, FR_DISK_ERR, FR_OK);
+
+    TEST_ASSERT_TRUE(USBStorage_WriteBegin("a.txt"));
+    TEST_ASSERT_FALSE(USBStorage_WriteAppend(data, sizeof(data) - 1U));
+    TEST_ASSERT_FALSE(USBStorage_WriteEnd());
+}
+
+void test_usb_storage_writeappend_short_write_fails(void)
+{
+    MountDrive();
+    TEST_ASSERT_TRUE(USBStorage_WriteBegin("big.bin"));
+    /* Mock cap is 8192; write 8192 ok then one more byte must fail. */
+    static uint8_t chunk[8192];
+    memset(chunk, 0xAB, sizeof(chunk));
+    TEST_ASSERT_TRUE(USBStorage_WriteAppend(chunk, sizeof(chunk)));
+    uint8_t tail = 0xCD;
+    TEST_ASSERT_FALSE(USBStorage_WriteAppend(&tail, 1U));
+    TEST_ASSERT_FALSE(USBStorage_WriteEnd());
+}
+
+void test_usb_storage_writeend_without_begin_fails(void)
+{
+    MountDrive();
+    TEST_ASSERT_FALSE(USBStorage_WriteEnd());
+}
+
+/* ------------------------------------------------------------------ */
+/* Delete                                                              */
+/* ------------------------------------------------------------------ */
+
+void test_usb_storage_deletefile_unlinks_path(void)
+{
+    MountDrive();
+    TEST_ASSERT_TRUE(USBStorage_DeleteFile("old/log.txt"));
+    TEST_ASSERT_EQUAL(1, Mock_FatFsUnlinkCalls());
+    TEST_ASSERT_EQUAL_STRING("0:/old/log.txt", Mock_FatFsLastUnlinkPath());
+}
+
+void test_usb_storage_deletefile_rejects_unsafe_path(void)
+{
+    MountDrive();
+    TEST_ASSERT_FALSE(USBStorage_DeleteFile("../x"));
+    TEST_ASSERT_FALSE(USBStorage_DeleteFile("a//b"));
+    TEST_ASSERT_EQUAL(0, Mock_FatFsUnlinkCalls());
+}
+
+void test_usb_storage_deletefile_unlink_error_fails(void)
+{
+    MountDrive();
+    Mock_FatFsSetWriteResults(FR_OK, FR_OK, FR_NO_FILE);
+    TEST_ASSERT_FALSE(USBStorage_DeleteFile("missing.txt"));
+    TEST_ASSERT_TRUE(USBStorage_LastFileError() != 0);
+}
+
+void test_usb_storage_deletefile_requires_mount(void)
+{
+    (void)USBStorage_Initialize();
+    TEST_ASSERT_FALSE(USBStorage_DeleteFile("a.txt"));
+}
