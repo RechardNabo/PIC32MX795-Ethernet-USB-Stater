@@ -14,6 +14,12 @@
 extern "C" {
 #endif
 
+/* ---- GPIO ports A-G ---- */
+extern volatile uint32_t TRISA, PORTA, LATA, TRISB, PORTB, LATB;
+extern volatile uint32_t TRISC, PORTC, LATC, TRISD, PORTD, LATD;
+extern volatile uint32_t TRISE, PORTE, LATE, TRISF, PORTF, LATF;
+extern volatile uint32_t TRISG, PORTG, LATG;
+
 /* ---- UART x6 ---- */
 extern volatile uint32_t U1MODE, U1STA, U1TXREG, U1RXREG, U1BRG;
 extern volatile uint32_t U2MODE, U2STA, U2TXREG, U2RXREG, U2BRG;

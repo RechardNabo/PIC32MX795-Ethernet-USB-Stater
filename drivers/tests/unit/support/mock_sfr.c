@@ -4,6 +4,11 @@
  */
 #include "xc.h"
 
+volatile uint32_t TRISA, PORTA, LATA, TRISB, PORTB, LATB;
+volatile uint32_t TRISC, PORTC, LATC, TRISD, PORTD, LATD;
+volatile uint32_t TRISE, PORTE, LATE, TRISF, PORTF, LATF;
+volatile uint32_t TRISG, PORTG, LATG;
+
 volatile uint32_t U1MODE;
 volatile uint32_t U1STA;
 volatile uint32_t U1TXREG;
