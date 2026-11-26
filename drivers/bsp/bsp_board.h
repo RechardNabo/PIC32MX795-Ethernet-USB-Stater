@@ -30,4 +30,72 @@ static inline bool bsp_uart_present(unsigned int channel_index0)
     return (BSP_UART_PRESENT_MASK & (1U << channel_index0)) != 0U;
 }
 
+/* SPI — bit n = SPI(n+1). MX795F512L carries SPI1-4 in silicon. */
+#ifndef BSP_SPI_PRESENT_MASK
+#define BSP_SPI_PRESENT_MASK  0x0FU
+#endif
+static inline bool bsp_spi_present(unsigned int i)
+{
+    return i < 4U && (BSP_SPI_PRESENT_MASK & (1U << i)) != 0U;
+}
+
+/* I2C — bit n = I2C(n+1). Silicon carries I2C1-5. */
+#ifndef BSP_I2C_PRESENT_MASK
+#define BSP_I2C_PRESENT_MASK  0x1FU
+#endif
+static inline bool bsp_i2c_present(unsigned int i)
+{
+    return i < 5U && (BSP_I2C_PRESENT_MASK & (1U << i)) != 0U;
+}
+
+/* Timers — bit n = TMR(n+1). Silicon carries TMR1-5. */
+#ifndef BSP_TIM_PRESENT_MASK
+#define BSP_TIM_PRESENT_MASK  0x1FU
+#endif
+static inline bool bsp_tim_present(unsigned int i)
+{
+    return i < 5U && (BSP_TIM_PRESENT_MASK & (1U << i)) != 0U;
+}
+
+/* Input Capture / Output Compare — bit n = IC/OC(n+1), five each. */
+#ifndef BSP_IC_PRESENT_MASK
+#define BSP_IC_PRESENT_MASK  0x1FU
+#endif
+static inline bool bsp_ic_present(unsigned int i)
+{
+    return i < 5U && (BSP_IC_PRESENT_MASK & (1U << i)) != 0U;
+}
+#ifndef BSP_OC_PRESENT_MASK
+#define BSP_OC_PRESENT_MASK  0x1FU
+#endif
+static inline bool bsp_oc_present(unsigned int i)
+{
+    return i < 5U && (BSP_OC_PRESENT_MASK & (1U << i)) != 0U;
+}
+
+/* DMA — bit n = DMA channel n. MX795 carries 8 in silicon; the library
+ * currently models the four general-purpose channels 0-3. */
+#ifndef BSP_DMA_PRESENT_MASK
+#define BSP_DMA_PRESENT_MASK  0x0FU
+#endif
+static inline bool bsp_dma_present(unsigned int i)
+{
+    return i < 4U && (BSP_DMA_PRESENT_MASK & (1U << i)) != 0U;
+}
+
+/* ADC, RTCC and Ethernet MAC are singletons on this silicon — the board
+ * either routes them or not. */
+#ifndef BSP_ADC_PRESENT
+#define BSP_ADC_PRESENT  1
+#endif
+#ifndef BSP_RTCC_PRESENT
+#define BSP_RTCC_PRESENT  1
+#endif
+#ifndef BSP_ETH_PRESENT
+#define BSP_ETH_PRESENT  1
+#endif
+static inline bool bsp_adc_present(void)  { return BSP_ADC_PRESENT != 0; }
+static inline bool bsp_rtcc_present(void) { return BSP_RTCC_PRESENT != 0; }
+static inline bool bsp_eth_present(void)  { return BSP_ETH_PRESENT != 0; }
+
 #endif /* BSP_BOARD_H */

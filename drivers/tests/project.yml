@@ -20,12 +20,30 @@
     - unit
   :source:
     - ../peripherals/uart
+    - ../peripherals/spi
+    - ../peripherals/i2c
+    - ../peripherals/timer
+    - ../peripherals/input_capture
+    - ../peripherals/output_compare
+    - ../peripherals/adc
+    - ../peripherals/dma
+    - ../peripherals/rtcc
+    - ../peripherals/eth
     - ../bsp
   :support:
     - unit/support
   :include:
     - unit/support
     - ../peripherals/uart
+    - ../peripherals/spi
+    - ../peripherals/i2c
+    - ../peripherals/timer
+    - ../peripherals/input_capture
+    - ../peripherals/output_compare
+    - ../peripherals/adc
+    - ../peripherals/dma
+    - ../peripherals/rtcc
+    - ../peripherals/eth
     - ../bsp
 
 # Ceedling vendors its own Unity/CMock — do NOT add our mirror copy here or
@@ -34,6 +52,15 @@
 :source:
   :files:
     - ../peripherals/uart/mx_uart.c
+    - ../peripherals/spi/mx_spi.c
+    - ../peripherals/i2c/mx_i2c.c
+    - ../peripherals/timer/mx_tim.c
+    - ../peripherals/input_capture/mx_ic.c
+    - ../peripherals/output_compare/mx_oc.c
+    - ../peripherals/adc/mx_adc.c
+    - ../peripherals/dma/mx_dma.c
+    - ../peripherals/rtcc/mx_rtcc.c
+    - ../peripherals/eth/mx_eth.c
     - unit/support/mock_sfr.c
 
 :libraries:

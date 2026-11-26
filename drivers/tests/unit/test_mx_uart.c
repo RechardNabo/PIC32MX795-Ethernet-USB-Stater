@@ -199,3 +199,32 @@ void test_actual_baud_reports_deviation(void)
     /* divisor 42 → actual = 80e6/(16×43) = 116,279 — hmm verify: 16×43=688, 80e6/688=116,279 */
     TEST_ASSERT_EQUAL_UINT32(116279U, mx_uart_actual_baud(&cfg));
 }
+
+
+/* gcc-mirror entry point ? Ceedling generates its own runner and never
+ * compiles with UNIT_TEST_HOST_STANDALONE, so no duplicate main(). */
+#ifdef UNIT_TEST_HOST_STANDALONE
+int main(void)
+{
+    UnityBegin("test_mx_uart.c");
+    RUN_TEST(test_init_rejects_invalid_channel);
+    RUN_TEST(test_init_rejects_null_config);
+    RUN_TEST(test_init_rejects_zero_baud);
+    RUN_TEST(test_init_115200_at_80mhz_writes_divisor_42);
+    RUN_TEST(test_init_sets_on_bit_only_after_format_and_enables);
+    RUN_TEST(test_init_even_parity_two_stop_bits);
+    RUN_TEST(test_init_nine_bit_no_parity);
+    RUN_TEST(test_init_high_speed_uses_four_times_divisor);
+    RUN_TEST(test_init_rejects_baud_whose_divisor_overflows_16_bits);
+    RUN_TEST(test_init_each_channel_writes_its_own_registers);
+    RUN_TEST(test_write_byte_lands_in_txreg_when_fifo_has_room);
+    RUN_TEST(test_write_byte_refused_when_txbf_set);
+    RUN_TEST(test_write_byte_invalid_channel_returns_false);
+    RUN_TEST(test_read_byte_returns_false_when_no_data);
+    RUN_TEST(test_read_byte_pops_rxreg_when_urxda_set);
+    RUN_TEST(test_errors_maps_sticky_flags);
+    RUN_TEST(test_clear_errors_resets_oerr_keeps_others);
+    RUN_TEST(test_actual_baud_reports_deviation);
+    return UnityEnd();
+}
+#endif

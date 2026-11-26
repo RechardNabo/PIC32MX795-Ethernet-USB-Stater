@@ -68,6 +68,32 @@ drivers/
 | Ethernet MAC (+DP83848) | planned | — | — |
 | NVM/flash self-write | exists in product (`nvm_flash`) — port candidate | — | — |
 
+## Peripheral coverage ? PIC32MX795F512L (COMPLETE)
+
+| Peripheral | Channels | Driver | Tests | Key contract verified |
+|---|---|---|---|---|
+| UART | 6 | mx_uart.c | 18 | baud divisor rounding, error reject >2%, UTXBF/URXDA gating, sticky OERR |
+| SPI | 4 | mx_spi.c | 12 | clock-mode CKE/CKP mapping, width bits, exchange timeout |
+| I2C | 5 | mx_i2c.c | 13 | BRG incl. 130ns PGD (64-bit math), START/STOP/ACK sequencing, BCL detect |
+| Timers | 5 | mx_tim.c | 12 | Type A vs Type B prescaler encoding, PRx = period ? 1, T32 pairing |
+| Input Capture | 5 | mx_ic.c | 10 | ICM edge encoding, ICTMR timer select, FIFO semantics |
+| Output Compare | 5 | mx_oc.c | 9 | PWM OCxR+OCxRS startup write, double-buffered duty updates |
+| ADC | 1 (8 inputs) | mx_adc.c | 9 | Tad floor enforcement (64-bit math), MUX select, DONE polling |
+| DMA | 4 | mx_dma.c | 10 | kseg?physical translation, size-relationship validation |
+| RTCC | 1 | mx_rtcc.c | 10 | packed-BCD field positions, strict validation, round-trip |
+| Ethernet MAC | 1 | mx_eth.c | 14 | MIIM 2.5 MHz clock discipline, descriptor layout, ring handoff |
+
+**Totals: 117 host tests, all green in both runners.**
+
+### Bugs the host suite caught during development
+
+- I2C divisor: 32-bit overflow in PBCLK?130ns ? computed 97 instead of 88
+  at 400 kHz. Fixed with 64-bit intermediate math.
+- ADC ADCS: same overflow class in PBCLK?Tad ? ADCS 0 instead of 3.
+
+Both are exactly the defects that pass code review, compile clean, and
+then fail on hardware weeks later at a different clock configuration.
+
 ## Proven template — UART (first peripheral, complete)
 
 `peripherals/uart/mx_uart.c` is the reference implementation of the contract
