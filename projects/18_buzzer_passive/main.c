@@ -1,23 +1,18 @@
-/* main.c — kit module #18 Passive Buzzer — standalone firmware, PIC32MX795.
- * Super-loop over the device layer. Wiring/verification: README.md.
- * Build: XC32. Host-verified logic: drivers/tests/unit/ (154 tests). */
+/* main.c — Two-octave scale player (dsPIC: OC4 + TMR3).
+ * Standalone flashable firmware; logic pinned by test_buzzer_passive_app.c. */
 #include <stdint.h>
-#include <stdbool.h>
+#include "buzzer_passive_app.h"
 #include "../../drivers/devices/kit/kit.h"
-#include "../../drivers/devices/pal/devpal.h"
 
-#define LOOP_PAUSE  200000UL
+#define PBCLK_HZ  80000000UL
 
 int main(void)
 {
-    buzzer_t buzz;
-    static const uint32_t scale[8] = { 262U, 294U, 330U, 349U, 392U, 440U, 494U, 523U };
-    uint8_t note = 0U;
-    uint32_t n = 0U;
-    buzzer_init(&buzz, 3U, MX_OC_TIMER3, 80000000UL);   /* OC4 on TMR3 — RGB TMR2 undisturbed */
+    buzzer_passive_app_t app;
+    buzzer_passive_app_init(&app, 4U, PBCLK_HZ);
     for (;;) {
-        buzzer_tone(&buzz, scale[note]);
-        note = (uint8_t)((note + 1U) % 8U);
-        for (n = 0U; n < LOOP_PAUSE * 2U; n++) { }
+        buzzer_passive_app_step(&app);
+        /* one note per 300ms tick on target */
     }
+    return 0;
 }

@@ -1,21 +1,18 @@
-/* main.c — kit module #27 Flash LED — standalone firmware, PIC32MX795.
- * Super-loop over the device layer. Wiring/verification: README.md.
- * Build: XC32. Host-verified logic: drivers/tests/unit/ (154 tests). */
+/* main.c — Flash-LED power cycler.
+ * Standalone flashable firmware for this module. Hardware binding lives
+ * here; ALL application logic lives in flash_led_app.c and is pinned by the
+ * project's 3 host tests (see test_flash_led_app.c, run: cd projects && make). */
 #include <stdint.h>
-#include <stdbool.h>
+#include "flash_led_app.h"
 #include "../../drivers/devices/kit/kit.h"
-#include "../../drivers/devices/pal/devpal.h"
-
-#define LOOP_PAUSE  200000UL
 
 int main(void)
 {
-    dig_out_t dev;
-    dig_out_config_t cfg = kit_dig_out_config(KIT_FLASH_LED, kit_default_pin(KIT_FLASH_LED));
-    uint32_t n = 0U;
-    dig_out_init(&dev, &cfg);
+    flash_led_app_t app;
+    flash_led_app_init(&app, kit_default_pin(KIT_FLASH_LED));
     for (;;) {
-        dig_out_toggle(&dev);
-        for (n = 0U; n < LOOP_PAUSE; n++) { }
+        flash_led_app_step(&app);
+        /* 10ms tick on target */
     }
+    return 0;
 }

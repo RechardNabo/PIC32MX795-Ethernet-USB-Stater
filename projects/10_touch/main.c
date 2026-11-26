@@ -1,23 +1,20 @@
-/* main.c — kit module #10 Touch — standalone firmware, PIC32MX795.
- * Super-loop over the device layer. Wiring/verification: README.md.
- * Build: XC32. Host-verified logic: drivers/tests/unit/ (154 tests). */
+/* main.c — Touch event counter. Binding only — logic in touch_app.c.
+ * Standalone flashable firmware for this module. Hardware binding lives
+ * here; ALL application logic lives in touch_app.c and is pinned by the
+ * project's 3 host tests (see test_touch_app.c, run: cd projects && make). */
 #include <stdint.h>
-#include <stdbool.h>
+#include "touch_app.h"
 #include "../../drivers/devices/kit/kit.h"
-#include "../../drivers/devices/pal/devpal.h"
-
-#define LOOP_PAUSE  200000UL
 
 int main(void)
 {
-    dig_in_t sensor;
-    dig_in_config_t cfg = kit_dig_in_config(KIT_TOUCH, kit_default_pin(KIT_TOUCH));
-    uint32_t events = 0U;
-    bool was = false;
-    dig_in_init(&sensor, &cfg);
+    touch_app_t app;
+    touch_app_init(&app, kit_default_pin(KIT_TOUCH));
     for (;;) {
-        dig_in_sample(&sensor);
-        if (dig_in_state(&sensor) && !was) events++;
-        was = dig_in_state(&sensor);
+        if (touch_app_step(&app)) {
+            /* activation edge — hook LED/UART report here on target */
+        }
+        /* 10ms tick on target */
     }
+    return 0;
 }

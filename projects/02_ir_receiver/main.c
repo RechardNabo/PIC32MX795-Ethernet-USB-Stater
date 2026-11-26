@@ -1,18 +1,15 @@
-/* main.c — kit module #2 IR Receiver — standalone firmware, PIC32MX795.
- * Super-loop over the device layer. Wiring/verification: README.md.
- * Build: XC32. Host-verified logic: drivers/tests/unit/ (154 tests). */
+/* main.c — IR receiver placeholder — UNSUPPORTED pending PIO capture. Fails loudly.
+ * Standalone flashable firmware for this module. Hardware binding lives
+ * here; ALL application logic lives in ir_receiver_app.c and is pinned by the
+ * project's 3 host tests (see test_ir_receiver_app.c, run: cd projects && make). */
 #include <stdint.h>
-#include <stdbool.h>
+#include "ir_receiver_app.h"
 #include "../../drivers/devices/kit/kit.h"
-#include "../../drivers/devices/pal/devpal.h"
-
-#define LOOP_PAUSE  200000UL
 
 int main(void)
 {
-
-    for (;;) {
-        /* PLACEHOLDER: needs the 1-wire/capture time engine —
-         * honestly UNSUPPORTED on PIC32 this pass; see kit.c */
+    if (!ir_receiver_supported()) {
+        for (;;) { /* unsupported until PIO capture lands — see README */ }
     }
+    return 0;
 }
