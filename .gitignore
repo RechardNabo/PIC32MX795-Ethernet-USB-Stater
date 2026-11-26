@@ -31,3 +31,6 @@ __pycache__/
 
 # Build logs
 build_log.txt
+
+# Ceedling build artifacts
+**/build_ceedling/
