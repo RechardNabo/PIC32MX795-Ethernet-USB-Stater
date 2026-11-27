@@ -6,8 +6,12 @@
 #include "../../bsp/bsp_board.h"
 
 /* OCxCON bits */
+#ifndef OCCON_ON
 #define OCCON_ON      (1U << 15)
+#endif
+#ifndef OCCON_OCTSEL
 #define OCCON_OCTSEL  (1U << 3)   /* 1 = Timer3, 0 = Timer2 */
+#endif
 #define OCCON_OCM_SHIFT  0U       /* compare mode bits 2:0 */
 
 /* OCM encodings per family manual. */
